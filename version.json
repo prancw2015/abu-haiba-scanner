@@ -1,16 +1,16 @@
 {
-  "versionName": "1.0.7",
-  "versionCode": 8,
-  "releaseTitle": "ABU HAIBA SCANNER v1.0.7",
-  "releaseNotes": "- feat(scanner): route all ScanModes through Google ML Kit + fix fallback camera FOV (v1.0.7)",
-  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.0.7",
+  "versionName": "1.0.8",
+  "versionCode": 9,
+  "releaseTitle": "ABU HAIBA SCANNER v1.0.8",
+  "releaseNotes": "- feat(ai): replace ML Kit with embedded DocAligner LCNet-100 ONNX AI detector + FIT_CENTER FOV (v1.0.8)",
+  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.0.8",
   "assets": [
     {
       "name": "app-release.apk",
-      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.7/app-release.apk",
-      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.7/app-release.apk",
-      "size": 14450697,
-      "sha256": "6bc5a9507ac8b0f036d1ce59a7f0fa9fdcfd8870c0b1c7a1c417e55e97e46e1d"
+      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.8/app-release.apk",
+      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.8/app-release.apk",
+      "size": 50235930,
+      "sha256": "84591e62637b6ed6a1fb9dd68ecd58b30d531b1389093ebd6eeeb0d57adbac3d"
     }
   ]
 }
