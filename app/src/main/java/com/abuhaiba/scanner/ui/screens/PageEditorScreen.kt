@@ -165,6 +165,28 @@ fun PageEditorScreen(
     var cropQuad by remember { mutableStateOf(page.cropQuad) }
     var activeTab by remember { mutableStateOf(EditorTab.FILTERS) }
     var isSaving by remember { mutableStateOf(false) }
+    var showBeforeOriginal by remember { mutableStateOf(false) }
+
+    data class EditSnapshot(
+        val filter: FilterType,
+        val brightness: Float,
+        val contrast: Float,
+        val saturation: Float,
+        val sharpness: Float,
+        val flipH: Boolean,
+        val flipV: Boolean,
+        val rotation: Int,
+        val cropQuad: CropQuad
+    )
+
+    val undoStack = remember { mutableStateListOf<EditSnapshot>() }
+
+    fun pushUndo() {
+        undoStack.add(
+            EditSnapshot(filter, brightness, contrast, saturation, sharpness, flipH, flipV, rotation, cropQuad)
+        )
+        if (undoStack.size > 30) undoStack.removeAt(0)
+    }
 
     val isCropMode = activeTab == EditorTab.CROP
     val isBrushMode = activeTab == EditorTab.BRUSH
@@ -193,6 +215,26 @@ fun PageEditorScreen(
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var activeCorner by remember { mutableIntStateOf(-1) }
     var loupeTouchPos by remember { mutableStateOf<Offset?>(null) }
+
+    fun performUndo() {
+        when {
+            isBrushMode && strokes.isNotEmpty() -> strokes.removeAt(strokes.lastIndex)
+            undoStack.isNotEmpty() -> {
+                val prev = undoStack.removeAt(undoStack.lastIndex)
+                filter = prev.filter
+                brightness = prev.brightness
+                contrast = prev.contrast
+                saturation = prev.saturation
+                sharpness = prev.sharpness
+                flipH = prev.flipH
+                flipV = prev.flipV
+                rotation = prev.rotation
+                cropQuad = prev.cropQuad
+            }
+            strokes.isNotEmpty() -> strokes.removeAt(strokes.lastIndex)
+            textOverlays.isNotEmpty() -> textOverlays.removeAt(textOverlays.lastIndex)
+        }
+    }
 
     LaunchedEffect(docId, pageId) {
         withContext(Dispatchers.IO) {
@@ -230,6 +272,7 @@ fun PageEditorScreen(
     }
 
     fun applySmartEnhance() {
+        pushUndo()
         filter = FilterType.MAGIC_COLOR
         brightness = 6f
         contrast = 1.08f
@@ -403,8 +446,20 @@ fun PageEditorScreen(
                     IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "رجوع") }
                 },
                 actions = {
-                    IconButton(onClick = { applySmartEnhance() }) {
-                        Icon(Icons.Default.AutoFixHigh, contentDescription = "تحسين ذكي", tint = Color(0xFF2DD4BF))
+                    val canUndo = undoStack.isNotEmpty() || strokes.isNotEmpty() || textOverlays.isNotEmpty()
+                    IconButton(enabled = canUndo, onClick = { performUndo() }) {
+                        Icon(
+                            Icons.Default.Undo,
+                            contentDescription = "تراجع عن التعديل",
+                            tint = if (canUndo) Color.White else Color(0xFF475569)
+                        )
+                    }
+                    IconButton(onClick = { showBeforeOriginal = !showBeforeOriginal }) {
+                        Icon(
+                            Icons.Default.Compare,
+                            contentDescription = "مقارنة قبل وبعد",
+                            tint = if (showBeforeOriginal) Color(0xFFFBBF24) else Color.White
+                        )
                     }
                     Box {
                         IconButton(onClick = { showShareMenu = true }) {
@@ -483,7 +538,7 @@ fun PageEditorScreen(
                     .onSizeChanged { canvasSize = it },
                 contentAlignment = Alignment.Center
             ) {
-                val bmp = previewBitmap
+                val bmp = if (showBeforeOriginal) originalBitmap else previewBitmap
                 if (bmp != null) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
@@ -491,6 +546,23 @@ fun PageEditorScreen(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
                     )
+                    if (showBeforeOriginal) {
+                        Surface(
+                            color = Color(0xFFFBBF24).copy(alpha = 0.92f),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 8.dp)
+                        ) {
+                            Text(
+                                "قبل التعديل (الأصل)",
+                                color = Color(0xFF0F172A),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
 
                     val cw = canvasSize.width.toFloat()
                     val ch = canvasSize.height.toFloat()
@@ -749,7 +821,12 @@ fun PageEditorScreen(
                                                 if (selected) Color(0xFF2DD4BF) else Color(0xFF334155),
                                                 RoundedCornerShape(12.dp)
                                             )
-                                            .clickable { filter = f }
+                                            .clickable {
+                                                if (filter != f) {
+                                                    pushUndo()
+                                                    filter = f
+                                                }
+                                            }
                                     ) {
                                         Text(
                                             f.labelAr,
@@ -793,17 +870,18 @@ fun PageEditorScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceEvenly
                             ) {
-                                TextButton(onClick = { rotation = (rotation + 90) % 360 }) {
+                                TextButton(onClick = { pushUndo(); rotation = (rotation + 90) % 360 }) {
                                     Icon(Icons.Default.RotateRight, null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("تدوير 90°", fontSize = 11.sp, color = Color.White)
                                 }
-                                TextButton(onClick = { flipH = !flipH }) {
+                                TextButton(onClick = { pushUndo(); flipH = !flipH }) {
                                     Icon(Icons.Default.Flip, null, tint = if (flipH) Color(0xFF2DD4BF) else Color(0xFF94A3B8), modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("عكس أفقي", fontSize = 11.sp, color = Color.White)
                                 }
                                 TextButton(onClick = {
+                                    pushUndo()
                                     brightness = 0f; contrast = 1f; saturation = 1f; sharpness = 0f; flipH = false; flipV = false
                                 }) {
                                     Text("إعادة تعيين", fontSize = 11.sp, color = Color(0xFF94A3B8))
@@ -822,7 +900,7 @@ fun PageEditorScreen(
                                     fontSize = 12.sp,
                                     color = Color(0xFFCBD5E1)
                                 )
-                                TextButton(onClick = { cropQuad = CropQuad.full() }) {
+                                TextButton(onClick = { pushUndo(); cropQuad = CropQuad.full() }) {
                                     Text("كامل الصورة", fontSize = 12.sp, color = Color(0xFF2DD4BF))
                                 }
                             }
