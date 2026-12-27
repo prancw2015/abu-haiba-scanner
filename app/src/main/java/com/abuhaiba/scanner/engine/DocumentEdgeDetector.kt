@@ -4,34 +4,34 @@ import androidx.camera.core.ImageProxy
 import com.abuhaiba.scanner.data.CropQuad
 import com.abuhaiba.scanner.data.NormalizedPoint
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
- * Lightweight, zero-dependency real-time document edge detector and coordinate mapper.
+ * Production-grade, zero-dependency real-time document edge detector and coordinate mapper.
  *
- * Designed to run on CameraX [ImageAnalysis] YUV frames (~160px max dimension) in a few
- * milliseconds without OpenCV, and to accurately map between PreviewView (`FILL_CENTER`)
- * normalized coordinates and full-resolution captured image coordinates.
+ * Uses **YUV color + luminance** (chroma stays neutral even in shadows on white/light paper),
+ * **3x3 morphological opening** (severs thin bridges like cables or cloth specks),
+ * **largest connected component** filtering, **trimmed straight-line fitting & intersection**
+ * for all 4 sides, and **strict interior-angle convexity validation** (55°–125° per corner)
+ * so it never produces distorted diagonal triangles or screen-border false positives.
  */
 object DocumentEdgeDetector {
 
-    private const val MAX_ANALYSIS_DIM = 160
+    private const val MAX_ANALYSIS_DIM = 144
 
-    /**
-     * Detects the dominant document quadrilateral from a CameraX [ImageProxy] Y-plane.
-     *
-     * @return a [CropQuad] in normalized coordinates `[0, 1]` relative to the *rotation-corrected*
-     *         display orientation, or `null` if no confident document boundary is found.
-     */
     fun detectFromImageProxy(image: ImageProxy): CropQuad? {
         return try {
-            val plane = image.planes.firstOrNull() ?: return null
-            val buffer = plane.buffer
-            val rowStride = plane.rowStride
-            val pixelStride = plane.pixelStride
+            val planes = image.planes
+            if (planes.isEmpty()) return null
+            val yPlane = planes[0]
+            val uPlane = planes.getOrNull(1)
+            val vPlane = planes.getOrNull(2)
+
             val srcW = image.width
             val srcH = image.height
             if (srcW <= 0 || srcH <= 0) return null
@@ -41,15 +41,39 @@ object DocumentEdgeDetector {
             val rotH = if (rotation == 90 || rotation == 270) srcW else srcH
 
             val scale = min(1f, MAX_ANALYSIS_DIM.toFloat() / max(rotW, rotH).toFloat())
-            val w = max(24, (rotW * scale).roundToInt())
-            val h = max(24, (rotH * scale).roundToInt())
+            val w = max(32, (rotW * scale).roundToInt())
+            val h = max(32, (rotH * scale).roundToInt())
 
-            val gray = IntArray(w * h)
-            val capacity = buffer.remaining()
-            val yBytes = ByteArray(capacity)
-            val pos = buffer.position()
-            buffer.get(yBytes)
-            buffer.position(pos)
+            val yBytes = ByteArray(yPlane.buffer.remaining()).also {
+                val p = yPlane.buffer.position()
+                yPlane.buffer.get(it)
+                yPlane.buffer.position(p)
+            }
+            val uBytes = uPlane?.let { pl ->
+                ByteArray(pl.buffer.remaining()).also {
+                    val p = pl.buffer.position()
+                    pl.buffer.get(it)
+                    pl.buffer.position(p)
+                }
+            }
+            val vBytes = vPlane?.let { pl ->
+                ByteArray(pl.buffer.remaining()).also {
+                    val p = pl.buffer.position()
+                    pl.buffer.get(it)
+                    pl.buffer.position(p)
+                }
+            }
+
+            val yRowStride = yPlane.rowStride
+            val yPixStride = yPlane.pixelStride
+            val uRowStride = uPlane?.rowStride ?: 0
+            val uPixStride = uPlane?.pixelStride ?: 0
+            val vRowStride = vPlane?.rowStride ?: 0
+            val vPixStride = vPlane?.pixelStride ?: 0
+
+            val luma = FloatArray(w * h)
+            val uArr = FloatArray(w * h)
+            val vArr = FloatArray(w * h)
 
             for (dy in 0 until h) {
                 val ry = (dy.toFloat() / h) * rotH
@@ -63,50 +87,402 @@ object DocumentEdgeDetector {
                     }
                     val ix = sx.roundToInt().coerceIn(0, srcW - 1)
                     val iy = sy.roundToInt().coerceIn(0, srcH - 1)
-                    val idx = iy * rowStride + ix * pixelStride
-                    gray[dy * w + dx] = if (idx in yBytes.indices) yBytes[idx].toInt() and 0xFF else 0
+                    val outIdx = dy * w + dx
+
+                    val yIdx = iy * yRowStride + ix * yPixStride
+                    luma[outIdx] = if (yIdx in yBytes.indices) (yBytes[yIdx].toInt() and 0xFF).toFloat() else 128f
+
+                    if (uBytes != null && vBytes != null) {
+                        val cx = ix / 2
+                        val cy = iy / 2
+                        val uIdx = cy * uRowStride + cx * uPixStride
+                        val vIdx = cy * vRowStride + cx * vPixStride
+                        uArr[outIdx] = if (uIdx in uBytes.indices) (uBytes[uIdx].toInt() and 0xFF).toFloat() else 128f
+                        vArr[outIdx] = if (vIdx in vBytes.indices) (vBytes[vIdx].toInt() and 0xFF).toFloat() else 128f
+                    } else {
+                        uArr[outIdx] = 128f
+                        vArr[outIdx] = 128f
+                    }
                 }
             }
 
-            detectFromGrayscale(gray, w, h)
+            detectFromYuv(luma, uArr, vArr, w, h)
         } catch (_: Exception) {
             null
         }
     }
 
-    /**
-     * Runs a two-stage detector on a small grayscale image:
-     * 1. Adaptive brightness/contrast foreground segmentation (excels for bright paper on dark/wood/fabric surfaces).
-     * 2. Sobel edge-energy bounding box fallback (helps when page and background have similar brightness).
-     */
-    internal fun detectFromGrayscale(rawGray: IntArray, w: Int, h: Int): CropQuad? {
-        if (w < 20 || h < 20 || rawGray.size < w * h) return null
+    internal fun detectFromYuv(
+        rawY: FloatArray,
+        rawU: FloatArray,
+        rawV: FloatArray,
+        w: Int,
+        h: Int
+    ): CropQuad? {
+        if (w < 24 || h < 24) return null
 
-        // Light 3x3 box blur to suppress text strokes and camera sensor noise
-        val gray = boxBlur3x3(rawGray, w, h)
+        val y = boxBlur3x3(rawY, w, h)
+        val u = boxBlur3x3(rawU, w, h)
+        val v = boxBlur3x3(rawV, w, h)
 
-        val lumaQuad = detectByForegroundRegion(gray, w, h)
-        if (lumaQuad != null && isValidQuad(lumaQuad)) {
-            return lumaQuad
+        // Stage 1: Sample center (likely document) vs outer border ring (likely background)
+        val centerU = sampleMean(u, w, h, 0.34f, 0.66f, 0.34f, 0.66f)
+        val centerV = sampleMean(v, w, h, 0.34f, 0.66f, 0.34f, 0.66f)
+        val centerY = sampleMean(y, w, h, 0.34f, 0.66f, 0.34f, 0.66f)
+        val centerChroma = hypot((centerU - 128f).toDouble(), (centerV - 128f).toDouble()).toFloat()
+
+        // Try multiple adaptive color-distance masks (handles shadows on white/light paper over colored/patterned backgrounds!)
+        val mask = buildPaperMask(y, u, v, w, h, centerY, centerU, centerV, centerChroma)
+        if (mask != null) {
+            // Morphological open: erode then dilate to sever thin bridges (cables, bright cloth edges)
+            val opened = dilate3x3(erode3x3(mask, w, h), w, h)
+            // Keep largest interior-ish connected component
+            val comp = largestComponentMask(opened, w, h)
+            if (comp != null) {
+                val quad = fitQuadFromComponentMask(comp, w, h)
+                if (quad != null && isValidDocumentQuad(quad)) {
+                    return quad
+                }
+            }
         }
 
-        val edgeQuad = detectByEdgeEnergy(gray, w, h)
-        if (edgeQuad != null && isValidQuad(edgeQuad)) {
+        // Stage 2: Strong Sobel edge-line fallback (when paper & background have very similar color)
+        val edgeQuad = detectByStrongEdges(y, w, h)
+        if (edgeQuad != null && isValidDocumentQuad(edgeQuad)) {
             return edgeQuad
         }
 
         return null
     }
 
-    private fun boxBlur3x3(src: IntArray, w: Int, h: Int): IntArray {
-        val dst = IntArray(w * h)
+    private fun buildPaperMask(
+        y: FloatArray,
+        u: FloatArray,
+        v: FloatArray,
+        w: Int,
+        h: Int,
+        centerY: Float,
+        centerU: Float,
+        centerV: Float,
+        centerChroma: Float
+    ): BooleanArray? {
+        // Compute color distance from the center paper color (weighting chroma heavily so shadows don't break the page!)
+        val n = w * h
+        val dist = FloatArray(n)
+        for (i in 0 until n) {
+            val du = u[i] - centerU
+            val dv = v[i] - centerV
+            val dy = y[i] - centerY
+            // Chroma distance is shadow-invariant; luminance gets smaller weight so shaded paper stays inside the mask
+            val chromaDist = sqrt(du * du + dv * dv)
+            val lumaDist = abs(dy)
+            dist[i] = chromaDist * 3.2f + lumaDist * 0.45f
+        }
+
+        // Sample average distance on the outer 6% ring (background) vs center
+        var borderSum = 0f
+        var borderCnt = 0
+        var centerSum = 0f
+        var centerCnt = 0
+        val mx = max(2, (w * 0.06f).roundToInt())
+        val my = max(2, (h * 0.06f).roundToInt())
+        for (py in 0 until h) {
+            for (px in 0 until w) {
+                val d = dist[py * w + px]
+                if (px < mx || px >= w - mx || py < my || py >= h - my) {
+                    borderSum += d
+                    borderCnt++
+                } else if (px in (w * 0.34f).roundToInt()..(w * 0.66f).roundToInt() &&
+                    py in (h * 0.34f).roundToInt()..(h * 0.66f).roundToInt()
+                ) {
+                    centerSum += d
+                    centerCnt++
+                }
+            }
+        }
+        if (borderCnt == 0 || centerCnt == 0) return null
+        val borderMean = borderSum / borderCnt
+        val centerMean = centerSum / centerCnt
+
+        // Require clear color/brightness separation between center page and outer background
+        if (borderMean - centerMean < 14f) return null
+
+        val thresh = (centerMean + (borderMean - centerMean) * 0.50f).coerceIn(18f, 95f)
+        val isNeutralCenter = centerChroma < 24f
+
+        val mask = BooleanArray(n)
+        for (i in 0 until n) {
+            val pxChroma = hypot((u[i] - 128f).toDouble(), (v[i] - 128f).toDouble()).toFloat()
+            val matchesColor = dist[i] <= thresh
+            // Extra safeguard: if the center looks like neutral paper, reject strongly colored background pixels
+            val chromaOk = !isNeutralCenter || pxChroma <= (centerChroma + 18f)
+            // Keep pixel if it matches the paper's color & isn't pitch-black noise
+            mask[i] = matchesColor && chromaOk && y[i] >= 35f
+        }
+        return mask
+    }
+
+    /**
+     * Fits 4 straight lines (Top, Right, Bottom, Left) to the component's outer boundary points
+     * and intersects them to produce crisp, stable quadrilateral corners.
+     */
+    private fun fitQuadFromComponentMask(mask: BooleanArray, w: Int, h: Int): CropQuad? {
+        // Compute centroid
+        var sumX = 0L
+        var sumY = 0L
+        var cnt = 0
+        for (py in 0 until h) {
+            val row = py * w
+            for (px in 0 until w) {
+                if (mask[row + px]) {
+                    sumX += px
+                    sumY += py
+                    cnt++
+                }
+            }
+        }
+        if (cnt < (w * h * 0.10f).roundToInt()) return null
+        val cx = sumX.toFloat() / cnt
+        val cy = sumY.toFloat() / cnt
+
+        // Collect outer horizontal & vertical boundary scan points (ignoring edge-clipped border rows/cols)
+        val topPts = ArrayList<Pair<Float, Float>>(w)
+        val botPts = ArrayList<Pair<Float, Float>>(w)
+        val leftPts = ArrayList<Pair<Float, Float>>(h)
+        val rightPts = ArrayList<Pair<Float, Float>>(h)
+
+        for (px in 2 until w - 2) {
+            val topY = (1 until h - 1).firstOrNull { mask[it * w + px] }
+            val botY = (h - 2 downTo 1).firstOrNull { mask[it * w + px] }
+            if (topY != null && topY < cy - h * 0.08f) topPts.add(px.toFloat() to topY.toFloat())
+            if (botY != null && botY > cy + h * 0.08f) botPts.add(px.toFloat() to botY.toFloat())
+        }
+        for (py in 2 until h - 2) {
+            val leftX = (1 until w - 1).firstOrNull { mask[py * w + it] }
+            val rightX = (w - 2 downTo 1).firstOrNull { mask[py * w + it] }
+            if (leftX != null && leftX < cx - w * 0.08f) leftPts.add(leftX.toFloat() to py.toFloat())
+            if (rightX != null && rightX > cx + w * 0.08f) rightPts.add(rightX.toFloat() to py.toFloat())
+        }
+
+        if (topPts.size < w * 0.20f || botPts.size < w * 0.20f ||
+            leftPts.size < h * 0.20f || rightPts.size < h * 0.20f
+        ) {
+            return null
+        }
+
+        // Fit robust trimmed linear models:
+        // Top & Bottom: y = m*x + b
+        // Left & Right: x = m*y + b
+        val topLine = fitRobustLineYX(topPts) ?: return null
+        val botLine = fitRobustLineYX(botPts) ?: return null
+        val leftLine = fitRobustLineXY(leftPts) ?: return null
+        val rightLine = fitRobustLineXY(rightPts) ?: return null
+
+        val tl = intersectYXwithXY(topLine, leftLine) ?: return null
+        val tr = intersectYXwithXY(topLine, rightLine) ?: return null
+        val br = intersectYXwithXY(botLine, rightLine) ?: return null
+        val bl = intersectYXwithXY(botLine, leftLine) ?: return null
+
+        val fw = (w - 1).toFloat()
+        val fh = (h - 1).toFloat()
+        return CropQuad(
+            topLeft = NormalizedPoint((tl.first / fw).coerceIn(0f, 1f), (tl.second / fh).coerceIn(0f, 1f)),
+            topRight = NormalizedPoint((tr.first / fw).coerceIn(0f, 1f), (tr.second / fh).coerceIn(0f, 1f)),
+            bottomRight = NormalizedPoint((br.first / fw).coerceIn(0f, 1f), (br.second / fh).coerceIn(0f, 1f)),
+            bottomLeft = NormalizedPoint((bl.first / fw).coerceIn(0f, 1f), (bl.second / fh).coerceIn(0f, 1f))
+        )
+    }
+
+    /** Fits `y = m * x + b` with two-pass outlier trimming (robust against fingers, cables, shadows). */
+    private fun fitRobustLineYX(pts: List<Pair<Float, Float>>): Pair<Float, Float>? {
+        val initial = ordinaryLeastSquares(pts) ?: return null
+        val residuals = pts.map { (x, y) -> abs(y - (initial.first * x + initial.second)) }.sorted()
+        val med = residuals[residuals.size / 2]
+        val cut = max(2.5f, med * 2.2f)
+        val inliers = pts.filter { (x, y) -> abs(y - (initial.first * x + initial.second)) <= cut }
+        return if (inliers.size >= 8) ordinaryLeastSquares(inliers) else initial
+    }
+
+    /** Fits `x = m * y + b` with two-pass outlier trimming. */
+    private fun fitRobustLineXY(pts: List<Pair<Float, Float>>): Pair<Float, Float>? {
+        val swapped = pts.map { (x, y) -> y to x }
+        return fitRobustLineYX(swapped)
+    }
+
+    private fun ordinaryLeastSquares(pts: List<Pair<Float, Float>>): Pair<Float, Float>? {
+        if (pts.size < 4) return null
+        var sx = 0.0
+        var sy = 0.0
+        var sxx = 0.0
+        var sxy = 0.0
+        val n = pts.size.toDouble()
+        for ((x, y) in pts) {
+            sx += x
+            sy += y
+            sxx += x * x
+            sxy += x * y
+        }
+        val denom = n * sxx - sx * sx
+        if (abs(denom) < 1e-4) return null
+        val m = (n * sxy - sx * sy) / denom
+        val b = (sy - m * sx) / n
+        // Reject wildly steep lines (> ~45 deg tilt for horizontal/vertical sides)
+        if (abs(m) > 0.75) return null
+        return m.toFloat() to b.toFloat()
+    }
+
+    /** Intersects `y = mt*x + bt` with `x = ml*y + bl`. */
+    private fun intersectYXwithXY(yx: Pair<Float, Float>, xy: Pair<Float, Float>): Pair<Float, Float>? {
+        val (mt, bt) = yx
+        val (ml, bl) = xy
+        val denom = 1f - mt * ml
+        if (abs(denom) < 1e-3f) return null
+        val y = (mt * bl + bt) / denom
+        val x = ml * y + bl
+        return x to y
+    }
+
+    private fun detectByStrongEdges(gray: FloatArray, w: Int, h: Int): CropQuad? {
+        val rowEnergy = FloatArray(h)
+        val colEnergy = FloatArray(w)
+
+        for (y in 2 until h - 2) {
+            for (x in 2 until w - 2) {
+                val gx = -gray[(y - 1) * w + (x - 1)] + gray[(y - 1) * w + (x + 1)] -
+                    2 * gray[y * w + (x - 1)] + 2 * gray[y * w + (x + 1)] -
+                    gray[(y + 1) * w + (x - 1)] + gray[(y + 1) * w + (x + 1)]
+                val gy = -gray[(y - 1) * w + (x - 1)] - 2 * gray[(y - 1) * w + x] - gray[(y - 1) * w + (x + 1)] +
+                    gray[(y + 1) * w + (x - 1)] + 2 * gray[(y + 1) * w + x] + gray[(y + 1) * w + (x + 1)]
+                val mag = abs(gx) + abs(gy)
+                if (mag > 120f) {
+                    rowEnergy[y] += mag
+                    colEnergy[x] += mag
+                }
+            }
+        }
+
+        val maxRow = rowEnergy.maxOrNull() ?: return null
+        val maxCol = colEnergy.maxOrNull() ?: return null
+        if (maxRow < 1800f || maxCol < 1800f) return null
+
+        val top = (2 until h / 2).maxByOrNull { rowEnergy[it] } ?: return null
+        val bottom = (h / 2 until h - 2).maxByOrNull { rowEnergy[it] } ?: return null
+        val left = (2 until w / 2).maxByOrNull { colEnergy[it] } ?: return null
+        val right = (w / 2 until w - 2).maxByOrNull { colEnergy[it] } ?: return null
+
+        if (rowEnergy[top] < maxRow * 0.45f || rowEnergy[bottom] < maxRow * 0.45f ||
+            colEnergy[left] < maxCol * 0.45f || colEnergy[right] < maxCol * 0.45f
+        ) {
+            return null
+        }
+
+        val fw = (w - 1).toFloat()
+        val fh = (h - 1).toFloat()
+        return CropQuad(
+            topLeft = NormalizedPoint(left / fw, top / fh),
+            topRight = NormalizedPoint(right / fw, top / fh),
+            bottomRight = NormalizedPoint(right / fw, bottom / fh),
+            bottomLeft = NormalizedPoint(left / fw, bottom / fh)
+        )
+    }
+
+    private fun largestComponentMask(mask: BooleanArray, w: Int, h: Int): BooleanArray? {
+        val visited = BooleanArray(w * h)
+        val queue = IntArray(w * h)
+        var bestPixels: IntArray? = null
+        var bestSize = 0
+        val minArea = (w * h * 0.12f).roundToInt()
+
+        for (py in 1 until h - 1) {
+            for (px in 1 until w - 1) {
+                val start = py * w + px
+                if (!mask[start] || visited[start]) continue
+                var head = 0
+                var tail = 0
+                queue[tail++] = start
+                visited[start] = true
+                var touchesCenter = false
+                while (head < tail) {
+                    val idx = queue[head++]
+                    val x = idx % w
+                    val y = idx / w
+                    if (x in (w * 0.35f).roundToInt()..(w * 0.65f).roundToInt() &&
+                        y in (h * 0.35f).roundToInt()..(h * 0.65f).roundToInt()
+                    ) {
+                        touchesCenter = true
+                    }
+                    if (x > 0 && mask[idx - 1] && !visited[idx - 1]) {
+                        visited[idx - 1] = true; queue[tail++] = idx - 1
+                    }
+                    if (x < w - 1 && mask[idx + 1] && !visited[idx + 1]) {
+                        visited[idx + 1] = true; queue[tail++] = idx + 1
+                    }
+                    if (y > 0 && mask[idx - w] && !visited[idx - w]) {
+                        visited[idx - w] = true; queue[tail++] = idx - w
+                    }
+                    if (y < h - 1 && mask[idx + w] && !visited[idx + w]) {
+                        visited[idx + w] = true; queue[tail++] = idx + w
+                    }
+                }
+                if (touchesCenter && tail > bestSize && tail >= minArea) {
+                    bestSize = tail
+                    bestPixels = queue.copyOf(tail)
+                }
+            }
+        }
+        val pixels = bestPixels ?: return null
+        val out = BooleanArray(w * h)
+        for (idx in pixels) out[idx] = true
+        return out
+    }
+
+    private fun erode3x3(src: BooleanArray, w: Int, h: Int): BooleanArray {
+        val dst = BooleanArray(w * h)
+        for (y in 1 until h - 1) {
+            for (x in 1 until w - 1) {
+                var ok = true
+                outer@ for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        if (!src[(y + dy) * w + (x + dx)]) {
+                            ok = false
+                            break@outer
+                        }
+                    }
+                }
+                dst[y * w + x] = ok
+            }
+        }
+        return dst
+    }
+
+    private fun dilate3x3(src: BooleanArray, w: Int, h: Int): BooleanArray {
+        val dst = BooleanArray(w * h)
+        for (y in 1 until h - 1) {
+            for (x in 1 until w - 1) {
+                var any = false
+                outer@ for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        if (src[(y + dy) * w + (x + dx)]) {
+                            any = true
+                            break@outer
+                        }
+                    }
+                }
+                dst[y * w + x] = any
+            }
+        }
+        return dst
+    }
+
+    private fun boxBlur3x3(src: FloatArray, w: Int, h: Int): FloatArray {
+        val dst = FloatArray(w * h)
         for (y in 0 until h) {
             val y0 = max(0, y - 1)
             val y1 = min(h - 1, y + 1)
             for (x in 0 until w) {
                 val x0 = max(0, x - 1)
                 val x1 = min(w - 1, x + 1)
-                var sum = 0
+                var sum = 0f
                 var count = 0
                 for (yy in y0..y1) {
                     val row = yy * w
@@ -121,194 +497,69 @@ object DocumentEdgeDetector {
         return dst
     }
 
-    private fun detectByForegroundRegion(gray: IntArray, w: Int, h: Int): CropQuad? {
-        // Estimate background brightness from the outer border ring
-        val borderMarginX = max(2, (w * 0.05f).roundToInt())
-        val borderMarginY = max(2, (h * 0.05f).roundToInt())
-        var bgSum = 0L
-        var bgCount = 0
-        for (y in 0 until h) {
-            for (x in 0 until w) {
-                if (x < borderMarginX || x >= w - borderMarginX || y < borderMarginY || y >= h - borderMarginY) {
-                    bgSum += gray[y * w + x]
-                    bgCount++
-                }
+    private fun sampleMean(arr: FloatArray, w: Int, h: Int, x0f: Float, x1f: Float, y0f: Float, y1f: Float): Float {
+        val x0 = (w * x0f).roundToInt().coerceIn(0, w - 1)
+        val x1 = (w * x1f).roundToInt().coerceIn(0, w - 1)
+        val y0 = (h * y0f).roundToInt().coerceIn(0, h - 1)
+        val y1 = (h * y1f).roundToInt().coerceIn(0, h - 1)
+        var sum = 0f
+        var cnt = 0
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                sum += arr[y * w + x]
+                cnt++
             }
         }
-        if (bgCount == 0) return null
-        val bgMean = bgSum.toFloat() / bgCount
-
-        // Estimate center document brightness
-        val cx0 = (w * 0.28f).roundToInt()
-        val cx1 = (w * 0.72f).roundToInt()
-        val cy0 = (h * 0.28f).roundToInt()
-        val cy1 = (h * 0.72f).roundToInt()
-        var fgSum = 0L
-        var fgCount = 0
-        for (y in cy0 until cy1) {
-            for (x in cx0 until cx1) {
-                fgSum += gray[y * w + x]
-                fgCount++
-            }
-        }
-        if (fgCount == 0) return null
-        val fgMean = fgSum.toFloat() / fgCount
-
-        // Require meaningful contrast between the center region and the outer border
-        val contrast = fgMean - bgMean
-        if (contrast < 22f) return null
-
-        val threshold = (bgMean + contrast * 0.48f).roundToInt().coerceIn(30, 235)
-        val mask = BooleanArray(w * h)
-        for (i in mask.indices) {
-            mask[i] = gray[i] >= threshold
-        }
-
-        // Find largest 4-connected component using iterative BFS
-        val visited = BooleanArray(w * h)
-        val queue = IntArray(w * h)
-        var bestPixels = IntArray(0)
-        var bestSize = 0
-        val minArea = (w * h * 0.10f).roundToInt()
-
-        for (y in 1 until h - 1) {
-            for (x in 1 until w - 1) {
-                val start = y * w + x
-                if (!mask[start] || visited[start]) continue
-                var head = 0
-                var tail = 0
-                queue[tail++] = start
-                visited[start] = true
-                while (head < tail) {
-                    val idx = queue[head++]
-                    val px = idx % w
-                    val py = idx / w
-                    if (px > 0 && mask[idx - 1] && !visited[idx - 1]) {
-                        visited[idx - 1] = true
-                        queue[tail++] = idx - 1
-                    }
-                    if (px < w - 1 && mask[idx + 1] && !visited[idx + 1]) {
-                        visited[idx + 1] = true
-                        queue[tail++] = idx + 1
-                    }
-                    if (py > 0 && mask[idx - w] && !visited[idx - w]) {
-                        visited[idx - w] = true
-                        queue[tail++] = idx - w
-                    }
-                    if (py < h - 1 && mask[idx + w] && !visited[idx + w]) {
-                        visited[idx + w] = true
-                        queue[tail++] = idx + w
-                    }
-                }
-                if (tail > bestSize && tail >= minArea) {
-                    bestSize = tail
-                    bestPixels = queue.copyOf(tail)
-                }
-            }
-        }
-
-        if (bestSize < minArea) return null
-
-        // Extract 4 extreme corners from the component boundary
-        var tlIdx = bestPixels[0]
-        var trIdx = bestPixels[0]
-        var brIdx = bestPixels[0]
-        var blIdx = bestPixels[0]
-
-        var minSum = Int.MAX_VALUE
-        var maxSum = Int.MIN_VALUE
-        var minDiff = Int.MAX_VALUE
-        var maxDiff = Int.MIN_VALUE
-
-        for (idx in bestPixels) {
-            val px = idx % w
-            val py = idx / w
-            val sum = px + py
-            val diff = px - py
-            if (sum < minSum) { minSum = sum; tlIdx = idx }
-            if (sum > maxSum) { maxSum = sum; brIdx = idx }
-            if (diff > maxDiff) { maxDiff = diff; trIdx = idx }
-            if (diff < minDiff) { minDiff = diff; blIdx = idx }
-        }
-
-        val fw = (w - 1).toFloat()
-        val fh = (h - 1).toFloat()
-        return CropQuad(
-            topLeft = NormalizedPoint((tlIdx % w) / fw, (tlIdx / w) / fh),
-            topRight = NormalizedPoint((trIdx % w) / fw, (trIdx / w) / fh),
-            bottomRight = NormalizedPoint((brIdx % w) / fw, (brIdx / w) / fh),
-            bottomLeft = NormalizedPoint((blIdx % w) / fw, (blIdx / w) / fh)
-        )
-    }
-
-    private fun detectByEdgeEnergy(gray: IntArray, w: Int, h: Int): CropQuad? {
-        val rowEnergy = FloatArray(h)
-        val colEnergy = FloatArray(w)
-
-        for (y in 1 until h - 1) {
-            for (x in 1 until w - 1) {
-                val gx = -gray[(y - 1) * w + (x - 1)] + gray[(y - 1) * w + (x + 1)] -
-                    2 * gray[y * w + (x - 1)] + 2 * gray[y * w + (x + 1)] -
-                    gray[(y + 1) * w + (x - 1)] + gray[(y + 1) * w + (x + 1)]
-                val gy = -gray[(y - 1) * w + (x - 1)] - 2 * gray[(y - 1) * w + x] - gray[(y - 1) * w + (x + 1)] +
-                    gray[(y + 1) * w + (x - 1)] + 2 * gray[(y + 1) * w + x] + gray[(y + 1) * w + (x + 1)]
-                val mag = abs(gx) + abs(gy)
-                if (mag > 140) {
-                    rowEnergy[y] += mag.toFloat()
-                    colEnergy[x] += mag.toFloat()
-                }
-            }
-        }
-
-        val maxRow = rowEnergy.maxOrNull() ?: return null
-        val maxCol = colEnergy.maxOrNull() ?: return null
-        if (maxRow < 1200f || maxCol < 1200f) return null
-
-        val rowThresh = maxRow * 0.42f
-        val colThresh = maxCol * 0.42f
-
-        val top = (1 until h / 2).firstOrNull { rowEnergy[it] >= rowThresh } ?: return null
-        val bottom = (h - 2 downTo h / 2).firstOrNull { rowEnergy[it] >= rowThresh } ?: return null
-        val left = (1 until w / 2).firstOrNull { colEnergy[it] >= colThresh } ?: return null
-        val right = (w - 2 downTo w / 2).firstOrNull { colEnergy[it] >= colThresh } ?: return null
-
-        val fw = (w - 1).toFloat()
-        val fh = (h - 1).toFloat()
-        return CropQuad(
-            topLeft = NormalizedPoint(left / fw, top / fh),
-            topRight = NormalizedPoint(right / fw, top / fh),
-            bottomRight = NormalizedPoint(right / fw, bottom / fh),
-            bottomLeft = NormalizedPoint(left / fw, bottom / fh)
-        )
+        return if (cnt > 0) sum / cnt else 0f
     }
 
     /**
-     * Validates that the detected quadrilateral is reasonably large, convex, and non-degenerate.
+     * Strict validation: rejects degenerate slivers, crazy diagonal triangles,
+     * and quads that collapse onto the full screen border.
      */
-    fun isValidQuad(quad: CropQuad): Boolean {
+    fun isValidDocumentQuad(quad: CropQuad): Boolean {
         val pts = listOf(quad.topLeft, quad.topRight, quad.bottomRight, quad.bottomLeft)
         if (pts.any { it.x !in 0f..1f || it.y !in 0f..1f }) return false
 
-        // Reject quads that collapse onto the full sensor edge with no real framing
         val area = polygonArea(pts)
-        if (area < 0.14f || area > 0.94f) return false
+        if (area < 0.14f || area > 0.88f) return false
 
-        // Ensure all 4 sides have reasonable length
+        // Reject if 3 or more corners are hugging the screen edge
+        val borderHits = pts.count { it.x <= 0.02f || it.x >= 0.98f || it.y <= 0.02f || it.y >= 0.98f }
+        if (borderHits >= 3) return false
+
         val topW = dist(quad.topLeft, quad.topRight)
         val botW = dist(quad.bottomLeft, quad.bottomRight)
         val leftH = dist(quad.topLeft, quad.bottomLeft)
         val rightH = dist(quad.topRight, quad.bottomRight)
         if (min(min(topW, botW), min(leftH, rightH)) < 0.18f) return false
 
-        // Check convexity via cross products (all same sign for convex quad)
+        // Opposite side lengths must be reasonably balanced (perspective projection)
+        if (min(topW, botW) / max(topW, botW) < 0.48f) return false
+        if (min(leftH, rightH) / max(leftH, rightH) < 0.48f) return false
+
+        // Strict convexity + interior angle check (55°..125° per corner!)
         var pos = 0
         var neg = 0
         for (i in 0 until 4) {
-            val a = pts[i]
-            val b = pts[(i + 1) % 4]
-            val c = pts[(i + 2) % 4]
-            val cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+            val prev = pts[(i + 3) % 4]
+            val curr = pts[i]
+            val next = pts[(i + 1) % 4]
+
+            val v1x = prev.x - curr.x
+            val v1y = prev.y - curr.y
+            val v2x = next.x - curr.x
+            val v2y = next.y - curr.y
+
+            val cross = v1x * v2y - v1y * v2x
             if (cross > 0.001f) pos++ else if (cross < -0.001f) neg++
+
+            val len1 = hypot(v1x.toDouble(), v1y.toDouble())
+            val len2 = hypot(v2x.toDouble(), v2y.toDouble())
+            if (len1 < 1e-4 || len2 < 1e-4) return false
+            val cosAngle = ((v1x * v2x + v1y * v2y) / (len1 * len2)).coerceIn(-1.0, 1.0)
+            val angleDeg = Math.toDegrees(acos(cosAngle))
+            if (angleDeg < 55.0 || angleDeg > 125.0) return false
         }
         return (pos == 4 || neg == 4)
     }
@@ -326,10 +577,7 @@ object DocumentEdgeDetector {
     private fun dist(a: NormalizedPoint, b: NormalizedPoint): Float =
         hypot((b.x - a.x).toDouble(), (b.y - a.y).toDouble()).toFloat()
 
-    /**
-     * Smoothly interpolates between [current] and [target] quads to avoid overlay jitter.
-     */
-    fun smoothQuad(current: CropQuad, target: CropQuad, alpha: Float = 0.28f): CropQuad {
+    fun smoothQuad(current: CropQuad, target: CropQuad, alpha: Float = 0.25f): CropQuad {
         val a = alpha.coerceIn(0.05f, 1f)
         fun lerp(c: NormalizedPoint, t: NormalizedPoint) = NormalizedPoint(
             x = (c.x + (t.x - c.x) * a).coerceIn(0f, 1f),
@@ -343,10 +591,6 @@ object DocumentEdgeDetector {
         )
     }
 
-    /**
-     * Maps a normalized [CropQuad] in **PreviewView** space (`FILL_CENTER`) to normalized
-     * coordinates in the full captured image space (`[0, 1]`).
-     */
     fun mapViewQuadToImageQuad(
         viewQuad: CropQuad,
         viewWidth: Float,
@@ -379,10 +623,6 @@ object DocumentEdgeDetector {
         )
     }
 
-    /**
-     * Maps a normalized [CropQuad] in **image** space (`[0, 1]`) to normalized coordinates
-     * in **PreviewView** space (`FILL_CENTER`).
-     */
     fun mapImageQuadToViewQuad(
         imageQuad: CropQuad,
         viewWidth: Float,
