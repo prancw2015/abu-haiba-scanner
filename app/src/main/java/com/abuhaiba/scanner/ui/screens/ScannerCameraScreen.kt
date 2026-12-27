@@ -162,9 +162,20 @@ fun ScannerCameraScreen(
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
             scope.launch {
-                uris.forEach { uri ->
-                    ImageProcessor.decodeUriWithExif(context, uri)?.let { capturedBitmaps.add(it) }
+                val croppedList = withContext(Dispatchers.Default) {
+                    uris.mapNotNull { uri ->
+                        val bmp = ImageProcessor.decodeUriWithExif(context, uri) ?: return@mapNotNull null
+                        val detected = DocAlignerOnnx.detectFromBitmap(context, bmp)
+                        if (detected != null) {
+                            val warped = ImageProcessor.perspectiveCrop(bmp, detected)
+                            if (warped !== bmp) bmp.recycle()
+                            warped
+                        } else {
+                            bmp
+                        }
+                    }
                 }
+                capturedBitmaps.addAll(croppedList)
             }
         }
     }

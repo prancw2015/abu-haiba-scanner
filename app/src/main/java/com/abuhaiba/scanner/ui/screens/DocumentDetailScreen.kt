@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.ArrowBackIos
 import androidx.compose.material.icons.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
@@ -151,6 +152,7 @@ fun DocumentDetailScreen(
     var showExportDialog by remember { mutableStateOf(false) }
     var selectedTargetMb by remember { mutableStateOf<Int?>(null) }
     var showDeletedPagesDialog by remember { mutableStateOf(false) }
+    var showCloudDeleteDialog by remember { mutableStateOf(false) }
 
     val addGalleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
@@ -676,6 +678,12 @@ fun DocumentDetailScreen(
                     }
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                if (snapshot.settings.accountEmail != null || doc.driveFolderId != null) {
+                    SheetActionRow(Icons.Default.CloudOff, "حذف المستند من السحابة (Drive)", tint = Color(0xFFD97706)) {
+                        showMoreSheet = false
+                        showCloudDeleteDialog = true
+                    }
+                }
                 SheetActionRow(Icons.Default.Delete, "نقل لسلة المهملات", tint = Color(0xFFDC2626)) {
                     showMoreSheet = false
                     repository.trashDocument(doc.id)
@@ -820,6 +828,33 @@ fun DocumentDetailScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { showDeletedPagesDialog = false }) { Text("إغلاق") } }
+        )
+    }
+
+    if (showCloudDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showCloudDeleteDialog = false },
+            title = { Text("حذف المستند من السحابة؟") },
+            text = {
+                Text(
+                    "سيتم حذف «${doc.title}» من Google Drive فقط، وتبقى نسختك المحلية محفوظة على الجهاز.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCloudDeleteDialog = false
+                        scope.launch {
+                            val res = driveSync.deleteDocumentFromDrive(doc.id)
+                            snackbarHostState.showSnackbar(res.messageAr, duration = SnackbarDuration.Long)
+                        }
+                    }
+                ) { Text("حذف من Drive") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCloudDeleteDialog = false }) { Text("إلغاء") }
+            }
         )
     }
 }

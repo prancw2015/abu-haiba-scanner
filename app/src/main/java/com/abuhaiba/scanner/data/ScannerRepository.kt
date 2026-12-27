@@ -147,6 +147,77 @@ class ScannerRepository(private val context: Context) {
         updatedDoc
     }
 
+    suspend fun createDocumentWithBitmapsAndCrops(
+        title: String,
+        items: List<Pair<Bitmap, CropQuad>>,
+        folderId: String = "all",
+        source: DocumentSource = DocumentSource.GALLERY,
+        filter: FilterType = _state.value.settings.defaultFilter
+    ): ScanDocument = withContext(Dispatchers.IO) {
+        val docId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val pages = items.mapIndexed { idx, (bmp, quad) ->
+            saveNewPageFiles(docId, bmp, idx, filter, quad)
+        }
+        val doc = ScanDocument(
+            id = docId,
+            title = title.ifBlank { generateDefaultTitle() },
+            folderId = folderId,
+            createdAt = now,
+            updatedAt = now,
+            source = source,
+            syncState = if (_state.value.settings.accountEmail != null) SyncState.PENDING_UPLOAD else SyncState.LOCAL_ONLY,
+            pages = pages
+        )
+        mutate { snap -> snap.copy(documents = listOf(doc) + snap.documents) }
+        doc
+    }
+
+    suspend fun addPagesWithCropsToDocument(
+        docId: String,
+        items: List<Pair<Bitmap, CropQuad>>,
+        filter: FilterType = _state.value.settings.defaultFilter
+    ): ScanDocument? = withContext(Dispatchers.IO) {
+        val existing = getDocument(docId) ?: return@withContext null
+        val startOrder = (existing.activePages.maxOfOrNull { it.order } ?: -1) + 1
+        val newPages = items.mapIndexed { idx, (bmp, quad) ->
+            saveNewPageFiles(docId, bmp, startOrder + idx, filter, quad)
+        }
+        val now = System.currentTimeMillis()
+        var updatedDoc: ScanDocument? = null
+        mutate { snap ->
+            snap.copy(documents = snap.documents.map { doc ->
+                if (doc.id != docId) doc
+                else {
+                    val merged = doc.copy(
+                        pages = doc.pages + newPages,
+                        updatedAt = now,
+                        syncState = nextPendingState(snap.settings)
+                    )
+                    updatedDoc = merged
+                    merged
+                }
+            })
+        }
+        updatedDoc
+    }
+
+    fun clearDocumentCloudLink(docId: String) {
+        val now = System.currentTimeMillis()
+        mutate { snap ->
+            snap.copy(documents = snap.documents.map { d ->
+                if (d.id != docId) d
+                else d.copy(
+                    driveFolderId = null,
+                    syncState = SyncState.LOCAL_ONLY,
+                    lastSyncedAt = null,
+                    pages = d.pages.map { p -> p.copy(driveFileId = null, syncState = SyncState.LOCAL_ONLY) },
+                    updatedAt = now
+                )
+            })
+        }
+    }
+
     private fun saveNewPageFiles(
         docId: String,
         bitmap: Bitmap,

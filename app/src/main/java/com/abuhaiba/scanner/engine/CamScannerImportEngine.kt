@@ -92,16 +92,21 @@ object CamScannerImportEngine {
         folderId: String = "all",
         filter: FilterType = FilterType.MAGIC_COLOR
     ): ScanDocument? = withContext(Dispatchers.IO) {
-        val bitmaps = uris.mapNotNull { ImageProcessor.decodeUriWithExif(context, it) }
-        if (bitmaps.isEmpty()) return@withContext null
-        val doc = repository.createDocumentWithBitmaps(
+        val items = uris.mapNotNull { uri ->
+            val bmp = ImageProcessor.decodeUriWithExif(context, uri) ?: return@mapNotNull null
+            val detected = DocAlignerOnnx.detectFromBitmap(context, bmp)
+                ?: com.abuhaiba.scanner.data.CropQuad.full()
+            bmp to detected
+        }
+        if (items.isEmpty()) return@withContext null
+        val doc = repository.createDocumentWithBitmapsAndCrops(
             title = repository.generateDefaultTitle("مستند مستورد"),
-            bitmaps = bitmaps,
+            items = items,
             folderId = folderId,
             source = DocumentSource.GALLERY,
             filter = filter
         )
-        bitmaps.forEach { it.recycle() }
+        items.forEach { (bmp, _) -> bmp.recycle() }
         doc
     }
 
@@ -111,10 +116,15 @@ object CamScannerImportEngine {
         docId: String,
         uris: List<Uri>
     ): ScanDocument? = withContext(Dispatchers.IO) {
-        val bitmaps = uris.mapNotNull { ImageProcessor.decodeUriWithExif(context, it) }
-        if (bitmaps.isEmpty()) return@withContext null
-        val updated = repository.addPagesToDocument(docId, bitmaps)
-        bitmaps.forEach { it.recycle() }
+        val items = uris.mapNotNull { uri ->
+            val bmp = ImageProcessor.decodeUriWithExif(context, uri) ?: return@mapNotNull null
+            val detected = DocAlignerOnnx.detectFromBitmap(context, bmp)
+                ?: com.abuhaiba.scanner.data.CropQuad.full()
+            bmp to detected
+        }
+        if (items.isEmpty()) return@withContext null
+        val updated = repository.addPagesWithCropsToDocument(docId, items)
+        items.forEach { (bmp, _) -> bmp.recycle() }
         updated
     }
 

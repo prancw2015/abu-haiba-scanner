@@ -257,6 +257,45 @@ class DriveSyncManager(
         }
     }
 
+    /**
+     * Deletes a single document's folder from Google Drive while preserving the local copy on device.
+     */
+    suspend fun deleteDocumentFromDrive(docId: String): SyncResult = withContext(Dispatchers.IO) {
+        val doc = repository.getDocument(docId)
+            ?: return@withContext SyncResult(false, "المستند غير موجود")
+        val account = getSignedInAccount()
+            ?: return@withContext SyncResult(false, "سجّل الدخول بحساب Google أولاً", requiresSignIn = true)
+        val token = fetchAccessToken()
+            ?: return@withContext SyncResult(false, "تعذر الحصول على تصريح Google Drive — أعد تسجيل الدخول", requiresSignIn = true)
+
+        try {
+            val rootFolderId = findOrCreateFolder(token, ROOT_FOLDER_NAME, null)
+            val targetFolderId = doc.driveFolderId?.takeIf { it.isNotBlank() }
+                ?: findFileByName(token, doc.id, "application/vnd.google-apps.folder", rootFolderId)
+
+            if (targetFolderId == null) {
+                repository.clearDocumentCloudLink(docId)
+                return@withContext SyncResult(true, "المستند غير مرفوع على السحابة أصلاً")
+            }
+
+            val conn = (URL("$DRIVE_FILES_URL/$targetFolderId").openConnection() as HttpURLConnection).apply {
+                requestMethod = "DELETE"
+                setRequestProperty("Authorization", "Bearer $token")
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+
+            if (code in 200..299 || code == 404) {
+                repository.clearDocumentCloudLink(docId)
+                SyncResult(true, "تم حذف المستند من Google Drive بنجاح (مع بقاء النسخة المحلية)")
+            } else {
+                SyncResult(false, "تعذر حذف المستند من السحابة (HTTP $code)")
+            }
+        } catch (e: Exception) {
+            SyncResult(false, "فشل حذف المستند من السحابة: ${e.localizedMessage ?: "خطأ"}")
+        }
+    }
+
     private fun findOrCreateFolder(token: String, name: String, parentId: String?): String {
         findFileByName(token, name, "application/vnd.google-apps.folder", parentId)?.let { return it }
         val meta = JSONObject().apply {
