@@ -92,6 +92,16 @@ fun SettingsCloudScreen(
     var sa24Progress by remember { mutableFloatStateOf(0f) }
     var sa24Detail by remember { mutableStateOf("") }
 
+    var ocrDownloaded by remember { mutableStateOf(ModelManager.isOcrDownloaded(context)) }
+    var ocrDownloading by remember { mutableStateOf(false) }
+    var ocrProgress by remember { mutableFloatStateOf(0f) }
+    var ocrDetail by remember { mutableStateOf("") }
+
+    var srDownloaded by remember { mutableStateOf(ModelManager.isSrDownloaded(context)) }
+    var srDownloading by remember { mutableStateOf(false) }
+    var srProgress by remember { mutableFloatStateOf(0f) }
+    var srDetail by remember { mutableStateOf("") }
+
     DisposableEffect(lifecycleOwner, pendingInstallFile) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -444,6 +454,139 @@ fun SettingsCloudScreen(
                             Icon(Icons.Default.Download, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
                             Text("تحميل FastViT-SA24 (اختياري • 83 MB)", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Offline Arabic + English OCR & AI Super-Resolution Models Card
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column {
+                        Text("الـ OCR العربي ورفع الجودة بالـ AI (أوفلاين)", fontWeight = FontWeight.Bold)
+                        Text(
+                            "تُحمّل مرة واحدة فقط وتعمل بعدها بدون إنترنت وبحجم خفيف جداً",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    // OCR Arabic + English
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "استخراج النص OCR (العربية + الإنجليزية • 5.5 MB)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (ocrDownloading) {
+                            LinearProgressIndicator(
+                                progress = { (ocrProgress / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(ocrDetail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else if (ocrDownloaded) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("✓ جاهز للعمل أوفلاين", fontSize = 12.sp, color = Color(0xFF059669), fontWeight = FontWeight.Medium)
+                                TextButton(onClick = {
+                                    ModelManager.deleteOcr(context)
+                                    ocrDownloaded = false
+                                    statusMessage = "تم حذف ملفات OCR"
+                                }) {
+                                    Text("حذف", color = Color(0xFFDC2626), fontSize = 12.sp)
+                                }
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    ocrDownloading = true
+                                    ocrProgress = 0f
+                                    ocrDetail = "جاري بدء التحميل..."
+                                    scope.launch {
+                                        val res = ModelManager.downloadOcrModels(context) { pct, detail ->
+                                            ocrProgress = pct
+                                            ocrDetail = detail
+                                        }
+                                        ocrDownloading = false
+                                        res.onSuccess {
+                                            ocrDownloaded = true
+                                            statusMessage = "تم تثبيت OCR العربية والإنجليزية بنجاح!"
+                                        }.onFailure { err ->
+                                            statusMessage = err.message ?: "تعذر تحميل ملفات OCR"
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("تحميل OCR عربي + إنجليزي (5.5 MB)", fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    // AI Super-Resolution (Real-ESRGAN)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "رفع الجودة والتنقية بالـ AI (Real-ESRGAN • 4.9 MB)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (srDownloading) {
+                            LinearProgressIndicator(
+                                progress = { (srProgress / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(srDetail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else if (srDownloaded) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("✓ جاهز للعمل أوفلاين", fontSize = 12.sp, color = Color(0xFF059669), fontWeight = FontWeight.Medium)
+                                TextButton(onClick = {
+                                    ModelManager.deleteSr(context)
+                                    srDownloaded = false
+                                    statusMessage = "تم حذف نموذج رفع الجودة"
+                                }) {
+                                    Text("حذف", color = Color(0xFFDC2626), fontSize = 12.sp)
+                                }
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    srDownloading = true
+                                    srProgress = 0f
+                                    srDetail = "جاري بدء التحميل..."
+                                    scope.launch {
+                                        val res = ModelManager.downloadSrModel(context) { pct, detail ->
+                                            srProgress = pct
+                                            srDetail = detail
+                                        }
+                                        srDownloading = false
+                                        res.onSuccess {
+                                            srDownloaded = true
+                                            statusMessage = "تم تثبيت نموذج رفع الجودة بالـ AI بنجاح!"
+                                        }.onFailure { err ->
+                                            statusMessage = err.message ?: "تعذر تحميل نموذج رفع الجودة"
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("تحميل Real-ESRGAN AI (4.9 MB)", fontSize = 12.sp)
+                            }
                         }
                     }
                 }

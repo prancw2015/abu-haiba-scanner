@@ -21,8 +21,8 @@ android {
         applicationId = "com.abuhaiba.scanner"
         minSdk = 24
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.1.0"
+        versionCode = 12
+        versionName = "1.1.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -101,6 +101,7 @@ dependencies {
 
     implementation(libs.play.services.auth)
     implementation(libs.onnxruntime.android)
+    implementation(libs.tesseract4android)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.coil.compose)
     implementation(libs.gson)

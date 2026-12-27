@@ -154,6 +154,9 @@ fun DocumentDetailScreen(
     var selectedPageSize by remember { mutableStateOf(com.abuhaiba.scanner.data.PdfPageSize.A4) }
     var showDeletedPagesDialog by remember { mutableStateOf(false) }
     var showCloudDeleteDialog by remember { mutableStateOf(false) }
+    var showFullOcrDialog by remember { mutableStateOf(false) }
+    var fullOcrText by remember { mutableStateOf("") }
+    var isRunningOcr by remember { mutableStateOf(false) }
 
     val addGalleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
@@ -636,6 +639,39 @@ fun DocumentDetailScreen(
                     showMoreSheet = false
                     showSignatureDialog = true
                 }
+                SheetActionRow(Icons.Default.Edit, "استخراج النص من كل الصفحات (OCR عربي)") {
+                    showMoreSheet = false
+                    if (isRunningOcr) return@SheetActionRow
+                    isRunningOcr = true
+                    scope.launch {
+                        if (!com.abuhaiba.scanner.engine.ModelManager.isOcrDownloaded(context)) {
+                            snackbarHostState.showSnackbar("جاري تحميل ملفات OCR (5.5 MB) لأول مرة...")
+                            val dl = com.abuhaiba.scanner.engine.ModelManager.downloadOcrModels(context) { _, _ -> }
+                            if (dl.isFailure) {
+                                isRunningOcr = false
+                                snackbarHostState.showSnackbar(dl.exceptionOrNull()?.message ?: "تعذر تحميل OCR")
+                                return@launch
+                            }
+                        }
+                        val sb = StringBuilder()
+                        doc.activePages.forEachIndexed { idx, p ->
+                            val f = repository.getProcessedFile(doc.id, p).takeIf { it.exists() }
+                                ?: repository.getOriginalFile(doc.id, p)
+                            if (f.exists()) {
+                                val res = com.abuhaiba.scanner.engine.OcrEngine.recognizeFile(context, f)
+                                val txt = res.getOrDefault("")
+                                if (txt.isNotBlank()) {
+                                    repository.updatePageOcrText(doc.id, p.id, txt)
+                                    if (sb.isNotEmpty()) sb.append("\n\n--- صفحة ${idx + 1} ---\n")
+                                    sb.append(txt)
+                                }
+                            }
+                        }
+                        isRunningOcr = false
+                        fullOcrText = sb.toString()
+                        showFullOcrDialog = true
+                    }
+                }
                 SheetActionRow(Icons.Default.PictureAsPdf, "تصدير إلى Word (.doc)") {
                     showMoreSheet = false
                     scope.launch {
@@ -880,6 +916,57 @@ fun DocumentDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showCloudDeleteDialog = false }) { Text("إلغاء") }
+            }
+        )
+    }
+    if (isRunningOcr) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("جاري استخراج النص (OCR)...") },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    Text("يرجى الانتظار بينما تتم قراءة كل الصفحات أوفلاين...", fontSize = 13.sp)
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
+    if (showFullOcrDialog) {
+        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        AlertDialog(
+            onDismissRequest = { showFullOcrDialog = false },
+            title = { Text("النص المستخرج من المستند") },
+            text = {
+                OutlinedTextField(
+                    value = fullOcrText,
+                    onValueChange = { fullOcrText = it },
+                    modifier = Modifier.fillMaxWidth().height(240.dp),
+                    placeholder = { Text("لم يُعثر على نص واضح في الصفحات") }
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OCR Text", fullOcrText))
+                    showFullOcrDialog = false
+                    scope.launch { snackbarHostState.showSnackbar("تم نسخ النص الكامل للحافظة") }
+                }) { Text("نسخ النص") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_TEXT, fullOcrText)
+                        }
+                        context.startActivity(android.content.Intent.createChooser(sendIntent, "مشاركة النص"))
+                    }) { Text("مشاركة") }
+                    TextButton(onClick = { showFullOcrDialog = false }) { Text("إغلاق") }
+                }
             }
         )
     }

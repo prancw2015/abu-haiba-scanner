@@ -102,8 +102,11 @@ import com.abuhaiba.scanner.data.NormalizedPoint
 import com.abuhaiba.scanner.data.ScannerRepository
 import com.abuhaiba.scanner.engine.ExportEngine
 import com.abuhaiba.scanner.engine.ImageProcessor
+import com.abuhaiba.scanner.engine.ModelManager
+import com.abuhaiba.scanner.engine.OcrEngine
 import com.abuhaiba.scanner.engine.PdfEngine
 import com.abuhaiba.scanner.engine.QuickBeamBridge
+import com.abuhaiba.scanner.engine.SuperResolutionOnnx
 import com.abuhaiba.scanner.ui.components.SignaturePadDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -170,6 +173,10 @@ fun PageEditorScreen(
     var showWatermarkDialog by remember { mutableStateOf(false) }
     var showTextDialog by remember { mutableStateOf(false) }
     var showShareMenu by remember { mutableStateOf(false) }
+    var showOcrDialog by remember { mutableStateOf(false) }
+    var ocrResultText by remember(page.ocrText) { mutableStateOf(page.ocrText) }
+    var isRunningAi by remember { mutableStateOf(false) }
+    var aiProgressText by remember { mutableStateOf("") }
     var pendingText by remember { mutableStateOf("") }
     var watermarkText by remember(doc.watermarkText) { mutableStateOf(doc.watermarkText.orEmpty()) }
     var isDocLocked by remember(doc.isLocked) { mutableStateOf(doc.isLocked) }
@@ -228,6 +235,70 @@ fun PageEditorScreen(
         contrast = 1.08f
         saturation = 1.1f
         sharpness = 0.45f
+    }
+
+    fun runOcrOnPage() {
+        if (isRunningAi) return
+        val bmp = previewBitmap ?: return
+        isRunningAi = true
+        aiProgressText = "جاري تجهيز محرك OCR..."
+        scope.launch {
+            if (!ModelManager.isOcrDownloaded(context)) {
+                val dl = ModelManager.downloadOcrModels(context) { _, detail ->
+                    aiProgressText = "تحميل ملفات اللغة: $detail"
+                }
+                if (dl.isFailure) {
+                    isRunningAi = false
+                    snackbarHostState.showSnackbar(dl.exceptionOrNull()?.message ?: "تعذر تحميل ملفات OCR")
+                    return@launch
+                }
+            }
+            aiProgressText = "جاري استخراج النص العربي والإنجليزي..."
+            val res = OcrEngine.recognizeBitmap(context, bmp)
+            isRunningAi = false
+            res.onSuccess { text ->
+                ocrResultText = text
+                repository.updatePageOcrText(docId, pageId, text)
+                showOcrDialog = true
+            }.onFailure { err ->
+                snackbarHostState.showSnackbar(err.message ?: "تعذر استخراج النص")
+            }
+        }
+    }
+
+    fun runAiSuperResolution() {
+        if (isRunningAi) return
+        val bmp = previewBitmap ?: return
+        isRunningAi = true
+        aiProgressText = "جاري تجهيز نموذج رفع الجودة بالـ AI..."
+        scope.launch {
+            if (!ModelManager.isSrDownloaded(context)) {
+                val dl = ModelManager.downloadSrModel(context) { _, detail ->
+                    aiProgressText = "تحميل نموذج Real-ESRGAN: $detail"
+                }
+                if (dl.isFailure) {
+                    isRunningAi = false
+                    snackbarHostState.showSnackbar(dl.exceptionOrNull()?.message ?: "تعذر تحميل نموذج رفع الجودة")
+                    return@launch
+                }
+            }
+            aiProgressText = "جاري رفع الجودة وتنقية الصورة بالـ AI..."
+            val res = SuperResolutionOnnx.enhanceBitmap(context, bmp) { pct ->
+                aiProgressText = "جاري التحسين بالـ AI... ${pct.toInt()}%"
+            }
+            isRunningAi = false
+            res.onSuccess { enhanced ->
+                repository.saveAnnotatedPageBitmap(docId, pageId, enhanced)
+                originalBitmap = enhanced
+                previewBitmap = enhanced
+                cropQuad = CropQuad.full()
+                rotation = 0
+                filter = FilterType.ORIGINAL
+                snackbarHostState.showSnackbar("تم رفع الجودة وتنقية الصورة بنجاح بالـ AI!")
+            }.onFailure { err ->
+                snackbarHostState.showSnackbar(err.message ?: "تعذر رفع الجودة بالـ AI")
+            }
+        }
     }
 
     fun saveAllChanges(applyFilterToAll: Boolean = false) {
@@ -694,15 +765,20 @@ fun PageEditorScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                TextButton(onClick = { applySmartEnhance() }) {
-                                    Icon(Icons.Default.AutoFixHigh, null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("تحسين ذكي", fontSize = 12.sp, color = Color(0xFF2DD4BF))
+                                Row {
+                                    TextButton(onClick = { applySmartEnhance() }) {
+                                        Icon(Icons.Default.AutoFixHigh, null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("تحسين ذكي", fontSize = 11.sp, color = Color(0xFF2DD4BF))
+                                    }
+                                    TextButton(enabled = !isRunningAi, onClick = { runAiSuperResolution() }) {
+                                        Text("✨ دقة AI", fontSize = 11.sp, color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
+                                    }
                                 }
                                 TextButton(enabled = !isSaving, onClick = { saveAllChanges(applyFilterToAll = true) }) {
                                     Icon(Icons.Default.DoneAll, null, tint = Color(0xFF94A3B8), modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("تطبيق على الكل", fontSize = 12.sp, color = Color(0xFFCBD5E1))
+                                    Text("على الكل", fontSize = 11.sp, color = Color(0xFFCBD5E1))
                                 }
                             }
                         }
@@ -802,8 +878,8 @@ fun PageEditorScreen(
                         EditorToolBtn(Icons.Default.Tune, "تعديل", active = activeTab == EditorTab.ADJUST) { activeTab = EditorTab.ADJUST }
                         EditorToolBtn(Icons.Default.Crop, "قص", active = activeTab == EditorTab.CROP) { activeTab = EditorTab.CROP }
                         EditorToolBtn(Icons.Default.Brush, "رسم", active = activeTab == EditorTab.BRUSH) { activeTab = EditorTab.BRUSH }
+                        EditorToolBtn(Icons.Default.TextFields, "OCR", active = false) { runOcrOnPage() }
                         EditorToolBtn(Icons.Default.Draw, "توقيع", active = false) { showSignatureDialog = true }
-                        EditorToolBtn(Icons.Default.WaterDrop, "علامة", active = false) { showWatermarkDialog = true }
                         EditorToolBtn(
                             if (isDocLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                             if (isDocLocked) "مقفل" else "قفل",
@@ -816,6 +892,60 @@ fun PageEditorScreen(
                 }
             }
         }
+    }
+
+    if (isRunningAi) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("جاري المعالجة بالذكاء الاصطناعي") },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(26.dp))
+                    Text(aiProgressText, fontSize = 13.sp)
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
+    if (showOcrDialog) {
+        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        AlertDialog(
+            onDismissRequest = { showOcrDialog = false },
+            title = { Text("النص المستخرج (OCR عربي + إنجليزي)") },
+            text = {
+                OutlinedTextField(
+                    value = ocrResultText,
+                    onValueChange = { ocrResultText = it },
+                    modifier = Modifier.fillMaxWidth().height(220.dp),
+                    placeholder = { Text("لم يُعثر على نص واضح في هذه الصفحة") }
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    repository.updatePageOcrText(docId, pageId, ocrResultText)
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("OCR Text", ocrResultText))
+                    showOcrDialog = false
+                    scope.launch { snackbarHostState.showSnackbar("تم حفظ النص ونسخه للحافظة") }
+                }) { Text("نسخ وحفظ") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        repository.updatePageOcrText(docId, pageId, ocrResultText)
+                        val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_TEXT, ocrResultText)
+                        }
+                        context.startActivity(android.content.Intent.createChooser(sendIntent, "مشاركة النص"))
+                    }) { Text("مشاركة") }
+                    TextButton(onClick = { showOcrDialog = false }) { Text("إغلاق") }
+                }
+            }
+        )
     }
 
     if (showTextDialog) {

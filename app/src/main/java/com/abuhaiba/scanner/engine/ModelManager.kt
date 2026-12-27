@@ -11,9 +11,10 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Manages the optional high-accuracy **DocAligner FastViT-SA24** ONNX model download.
- * Keeps the base APK lightweight (~45 MB) while letting power users download the 83 MB
- * maximum-accuracy model (SmartDoc 2015 JI: 0.9937) on demand from Settings.
+ * Manages optional on-demand AI models so the base APK stays compact (~45 MB):
+ * 1. **DocAligner FastViT-SA24** (83 MB, SmartDoc 2015 JI: `0.9937`, max edge precision)
+ * 2. **Tesseract OCR Arabic + English** (`ara.traineddata` 1.4 MB + `eng.traineddata` 4.1 MB)
+ * 3. **Real-ESRGAN-General-x4v3** (4.9 MB, offline AI Super-Resolution & Denoising)
  */
 object ModelManager {
     const val SA24_FILE_NAME = "fastvit_sa24_h_e_bifpn_256_fp32.onnx"
@@ -22,18 +23,43 @@ object ModelManager {
     const val SA24_SHA256 = "7f9f5a8935b2eb22b3ee0245d34996063f54562df390d34714af2d76928695bc"
     const val SA24_EXPECTED_BYTES = 83_084_930L
 
+    const val OCR_ARA_URL =
+        "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/ara.traineddata"
+    const val OCR_ENG_URL =
+        "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/eng.traineddata"
+    const val OCR_ARA_EXPECTED_BYTES = 1_432_056L
+    const val OCR_ENG_EXPECTED_BYTES = 4_113_088L
+
+    const val SR_FILE_NAME = "realesr-general-x4v3.onnx"
+    const val SR_DOWNLOAD_URL =
+        "https://huggingface.co/OwlMaster/AllFilesRope/resolve/main/realesr-general-x4v3.onnx"
+    const val SR_EXPECTED_BYTES = 4_871_181L
+
     private val cancelRequested = AtomicBoolean(false)
 
     fun getModelsDir(context: Context): File =
         File(context.applicationContext.filesDir, "models").apply { mkdirs() }
 
-    fun getSa24File(context: Context): File =
-        File(getModelsDir(context), SA24_FILE_NAME)
+    fun getTessRootDir(context: Context): File =
+        File(context.applicationContext.filesDir, "tesseract").apply { mkdirs() }
 
-    fun isSa24Downloaded(context: Context): Boolean {
-        val f = getSa24File(context)
-        return f.exists() && f.length() > 50_000_000L
-    }
+    fun getTessDataDir(context: Context): File =
+        File(getTessRootDir(context), "tessdata").apply { mkdirs() }
+
+    fun getSa24File(context: Context): File = File(getModelsDir(context), SA24_FILE_NAME)
+    fun getSrFile(context: Context): File = File(getModelsDir(context), SR_FILE_NAME)
+    fun getOcrAraFile(context: Context): File = File(getTessDataDir(context), "ara.traineddata")
+    fun getOcrEngFile(context: Context): File = File(getTessDataDir(context), "eng.traineddata")
+
+    fun isSa24Downloaded(context: Context): Boolean =
+        getSa24File(context).let { it.exists() && it.length() > 50_000_000L }
+
+    fun isSrDownloaded(context: Context): Boolean =
+        getSrFile(context).let { it.exists() && it.length() > 2_000_000L }
+
+    fun isOcrDownloaded(context: Context): Boolean =
+        getOcrAraFile(context).let { it.exists() && it.length() > 500_000L } &&
+            getOcrEngFile(context).let { it.exists() && it.length() > 1_000_000L }
 
     fun getSa24SizeBytes(context: Context): Long =
         getSa24File(context).takeIf { it.exists() }?.length() ?: 0L
@@ -44,29 +70,93 @@ object ModelManager {
 
     fun deleteSa24(context: Context): Boolean {
         val f = getSa24File(context)
-        val tmp = File(getModelsDir(context), "$SA24_FILE_NAME.part")
-        tmp.delete()
+        File(getModelsDir(context), "$SA24_FILE_NAME.part").delete()
         val deleted = if (f.exists()) f.delete() else true
         DocAlignerOnnx.reloadModel(context, useSa24 = false)
         return deleted
     }
 
+    fun deleteSr(context: Context): Boolean {
+        val f = getSrFile(context)
+        File(getModelsDir(context), "$SR_FILE_NAME.part").delete()
+        SuperResolutionOnnx.release()
+        return if (f.exists()) f.delete() else true
+    }
+
+    fun deleteOcr(context: Context): Boolean {
+        val ara = getOcrAraFile(context).delete()
+        val eng = getOcrEngFile(context).delete()
+        return ara || eng
+    }
+
     suspend fun downloadSa24(
         context: Context,
         onProgress: (percent: Float, detail: String) -> Unit
+    ): Result<File> = downloadFile(
+        url = SA24_DOWNLOAD_URL,
+        dest = getSa24File(context),
+        expectedBytes = SA24_EXPECTED_BYTES,
+        expectedSha256 = SA24_SHA256,
+        successLabel = "تم تثبيت FastViT-SA24 بنجاح",
+        onProgress = onProgress
+    )
+
+    suspend fun downloadSrModel(
+        context: Context,
+        onProgress: (percent: Float, detail: String) -> Unit
+    ): Result<File> = downloadFile(
+        url = SR_DOWNLOAD_URL,
+        dest = getSrFile(context),
+        expectedBytes = SR_EXPECTED_BYTES,
+        expectedSha256 = null,
+        successLabel = "تم تثبيت نموذج رفع الجودة بالـ AI بنجاح",
+        onProgress = onProgress
+    )
+
+    suspend fun downloadOcrModels(
+        context: Context,
+        onProgress: (percent: Float, detail: String) -> Unit
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val araRes = downloadFile(
+            url = OCR_ARA_URL,
+            dest = getOcrAraFile(context),
+            expectedBytes = OCR_ARA_EXPECTED_BYTES,
+            expectedSha256 = null,
+            successLabel = "تم تحميل اللغة العربية...",
+            onProgress = { pct, detail -> onProgress(pct * 0.35f, "العربية: $detail") }
+        )
+        if (araRes.isFailure) return@withContext Result.failure(araRes.exceptionOrNull()!!)
+
+        val engRes = downloadFile(
+            url = OCR_ENG_URL,
+            dest = getOcrEngFile(context),
+            expectedBytes = OCR_ENG_EXPECTED_BYTES,
+            expectedSha256 = null,
+            successLabel = "تم تثبيت OCR العربية والإنجليزية بنجاح",
+            onProgress = { pct, detail -> onProgress(35f + pct * 0.65f, "الإنجليزية: $detail") }
+        )
+        if (engRes.isFailure) return@withContext Result.failure(engRes.exceptionOrNull()!!)
+
+        Result.success(Unit)
+    }
+
+    private suspend fun downloadFile(
+        url: String,
+        dest: File,
+        expectedBytes: Long,
+        expectedSha256: String?,
+        successLabel: String,
+        onProgress: (percent: Float, detail: String) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         cancelRequested.set(false)
-        val dest = getSa24File(context)
-        val part = File(getModelsDir(context), "$SA24_FILE_NAME.part")
-
+        val part = File(dest.parentFile, "${dest.name}.part")
         var conn: HttpURLConnection? = null
         try {
-            val url = URL(SA24_DOWNLOAD_URL)
-            conn = (url.openConnection() as HttpURLConnection).apply {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = true
                 connectTimeout = 20_000
                 readTimeout = 30_000
-                setRequestProperty("User-Agent", "ABU-HAIBA-Scanner/1.1.0")
+                setRequestProperty("User-Agent", "ABU-HAIBA-Scanner/1.1.1")
             }
 
             val code = conn.responseCode
@@ -74,10 +164,10 @@ object ModelManager {
                 return@withContext Result.failure(IllegalStateException("فشل التحميل (HTTP $code)"))
             }
 
-            val total = conn.contentLengthLong.takeIf { it > 0L } ?: SA24_EXPECTED_BYTES
+            val total = conn.contentLengthLong.takeIf { it > 0L } ?: expectedBytes
             var downloaded = 0L
             val buffer = ByteArray(32 * 1024)
-            val digest = MessageDigest.getInstance("SHA-256")
+            val digest = if (expectedSha256 != null) MessageDigest.getInstance("SHA-256") else null
 
             conn.inputStream.use { input ->
                 FileOutputStream(part).use { out ->
@@ -90,7 +180,7 @@ object ModelManager {
                         val read = input.read(buffer)
                         if (read <= 0) break
                         out.write(buffer, 0, read)
-                        digest.update(buffer, 0, read)
+                        digest?.update(buffer, 0, read)
                         downloaded += read
 
                         val now = System.currentTimeMillis()
@@ -107,13 +197,15 @@ object ModelManager {
                 }
             }
 
-            withContext(Dispatchers.Main) {
-                onProgress(99f, "جاري التحقق من سلامة النموذج (SHA-256)...")
-            }
-            val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!actualHash.equals(SA24_SHA256, ignoreCase = true)) {
-                part.delete()
-                return@withContext Result.failure(IllegalStateException("تعذر التحقق من سلامة الملف المحمّل، يرجى المحاولة مرة أخرى"))
+            if (expectedSha256 != null && digest != null) {
+                withContext(Dispatchers.Main) {
+                    onProgress(99f, "جاري التحقق من سلامة الملف (SHA-256)...")
+                }
+                val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actualHash.equals(expectedSha256, ignoreCase = true)) {
+                    part.delete()
+                    return@withContext Result.failure(IllegalStateException("تعذر التحقق من سلامة الملف المحمّل، يرجى المحاولة مرة أخرى"))
+                }
             }
 
             if (dest.exists()) dest.delete()
@@ -122,13 +214,11 @@ object ModelManager {
                 part.delete()
             }
 
-            withContext(Dispatchers.Main) {
-                onProgress(100f, "تم تثبيت FastViT-SA24 بنجاح")
-            }
+            withContext(Dispatchers.Main) { onProgress(100f, successLabel) }
             Result.success(dest)
         } catch (e: Exception) {
             part.delete()
-            Result.failure(IllegalStateException("تعذر تحميل النموذج: ${e.localizedMessage ?: "تحقق من الإنترنت"}"))
+            Result.failure(IllegalStateException("تعذر التحميل: ${e.localizedMessage ?: "تحقق من الإنترنت"}"))
         } finally {
             conn?.disconnect()
         }
