@@ -1,16 +1,16 @@
 {
-  "versionName": "1.0.2",
-  "versionCode": 3,
-  "releaseTitle": "ABU HAIBA SCANNER v1.0.2",
-  "releaseNotes": "- feat(tools): add Book split, Photo ID sheet, Whiteboard, Timestamp, Restore, Word export, and Google Sign-In diagnostics (v1.0.2)",
-  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.0.2",
+  "versionName": "1.0.3",
+  "versionCode": 4,
+  "releaseTitle": "ABU HAIBA SCANNER v1.0.3",
+  "releaseNotes": "- fix(camera): YUV chroma segmentation, morphological open, and 4-line quad fitting (v1.0.3)",
+  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.0.3",
   "assets": [
     {
-      "name": "abu-haiba-scanner-v1.0.2.apk",
-      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.2/abu-haiba-scanner-v1.0.2.apk",
-      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.2/abu-haiba-scanner-v1.0.2.apk",
-      "size": 21156200,
-      "sha256": "a5c5cb26c8e98f8d6e5b9ff62bc2edf05cc19c47807ee6a613f1e90b8088ba43"
+      "name": "abu-haiba-scanner-v1.0.3.apk",
+      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.3/abu-haiba-scanner-v1.0.3.apk",
+      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.3/abu-haiba-scanner-v1.0.3.apk",
+      "size": 21172580,
+      "sha256": "60cab3820509e7494b7d759877f054a5d9b7e041b6488165e0b0cd6a5e53ef65"
     }
   ]
 }
