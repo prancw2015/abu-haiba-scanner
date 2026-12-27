@@ -1,16 +1,16 @@
 {
-  "versionName": "1.1.0",
-  "versionCode": 11,
-  "releaseTitle": "ABU HAIBA SCANNER v1.1.0",
-  "releaseNotes": "- v1.1.0: 3D icon, full UI redesign, FastViT-SA24 optional model, 2.5x loupe, shadow-free filters, multi-select, flexible export, and Word-to-PDF",
-  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.1.0",
+  "versionName": "1.1.1",
+  "versionCode": 12,
+  "releaseTitle": "ABU HAIBA SCANNER v1.1.1",
+  "releaseNotes": "- v1.1.1: offline Arabic+English OCR (Tesseract 4) and Real-ESRGAN AI super-resolution ONNX",
+  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.1.1",
   "assets": [
     {
       "name": "app-release.apk",
-      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.0/app-release.apk",
-      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.0/app-release.apk",
-      "size": 45457405,
-      "sha256": "7c827dae980fcd4a56ddc05e894395578598d245c4cf502d34a167af86604037"
+      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.1/app-release.apk",
+      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.1/app-release.apk",
+      "size": 53031459,
+      "sha256": "ffd3a68ab0329f7923978d19af09d9a1a89b2d7b05e5ee2c09bc34bd45c70c55"
     }
   ]
 }
