@@ -632,6 +632,10 @@ object DocumentEdgeDetector {
         )
     }
 
+    /**
+     * Maps a normalized [CropQuad] in **PreviewView** space (`FIT_CENTER`) to normalized
+     * coordinates in the full captured image space (`[0, 1]`).
+     */
     fun mapViewQuadToImageQuad(
         viewQuad: CropQuad,
         viewWidth: Float,
@@ -642,17 +646,17 @@ object DocumentEdgeDetector {
         if (viewWidth <= 0f || viewHeight <= 0f || imageWidth <= 0f || imageHeight <= 0f) {
             return viewQuad
         }
-        val scale = max(viewWidth / imageWidth, viewHeight / imageHeight)
+        val scale = min(viewWidth / imageWidth, viewHeight / imageHeight)
         val scaledW = imageWidth * scale
         val scaledH = imageHeight * scale
-        val offsetX = (scaledW - viewWidth) * 0.5f
-        val offsetY = (scaledH - viewHeight) * 0.5f
+        val padX = (viewWidth - scaledW) * 0.5f
+        val padY = (viewHeight - scaledH) * 0.5f
 
         fun mapPt(p: NormalizedPoint): NormalizedPoint {
             val vx = p.x * viewWidth
             val vy = p.y * viewHeight
-            val ix = ((vx + offsetX) / scaledW).coerceIn(0f, 1f)
-            val iy = ((vy + offsetY) / scaledH).coerceIn(0f, 1f)
+            val ix = ((vx - padX) / scaledW).coerceIn(0f, 1f)
+            val iy = ((vy - padY) / scaledH).coerceIn(0f, 1f)
             return NormalizedPoint(ix, iy)
         }
 
@@ -664,6 +668,10 @@ object DocumentEdgeDetector {
         )
     }
 
+    /**
+     * Maps a normalized [CropQuad] in **image** space (`[0, 1]`) to normalized coordinates
+     * in **PreviewView** space (`FIT_CENTER`).
+     */
     fun mapImageQuadToViewQuad(
         imageQuad: CropQuad,
         viewWidth: Float,
@@ -674,18 +682,18 @@ object DocumentEdgeDetector {
         if (viewWidth <= 0f || viewHeight <= 0f || imageWidth <= 0f || imageHeight <= 0f) {
             return imageQuad
         }
-        val scale = max(viewWidth / imageWidth, viewHeight / imageHeight)
+        val scale = min(viewWidth / imageWidth, viewHeight / imageHeight)
         val scaledW = imageWidth * scale
         val scaledH = imageHeight * scale
-        val offsetX = (scaledW - viewWidth) * 0.5f
-        val offsetY = (scaledH - viewHeight) * 0.5f
+        val padX = (viewWidth - scaledW) * 0.5f
+        val padY = (viewHeight - scaledH) * 0.5f
 
         fun mapPt(p: NormalizedPoint): NormalizedPoint {
-            val vx = p.x * scaledW - offsetX
-            val vy = p.y * scaledH - offsetY
+            val vx = padX + p.x * scaledW
+            val vy = padY + p.y * scaledH
             return NormalizedPoint(
-                x = (vx / viewWidth).coerceIn(0.02f, 0.98f),
-                y = (vy / viewHeight).coerceIn(0.02f, 0.98f)
+                x = (vx / viewWidth).coerceIn(0.01f, 0.99f),
+                y = (vy / viewHeight).coerceIn(0.01f, 0.99f)
             )
         }
 

@@ -21,8 +21,12 @@ android {
         applicationId = "com.abuhaiba.scanner"
         minSdk = 24
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.0.7"
+        versionCode = 9
+        versionName = "1.0.8"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
 
         vectorDrawables {
             useSupportLibrary = true
@@ -96,7 +100,7 @@ dependencies {
     implementation(libs.androidx.camera.view)
 
     implementation(libs.play.services.auth)
-    implementation(libs.play.services.mlkit.document.scanner)
+    implementation(libs.onnxruntime.android)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.coil.compose)
     implementation(libs.gson)

@@ -92,6 +92,7 @@ import com.abuhaiba.scanner.data.NormalizedPoint
 import com.abuhaiba.scanner.data.ScanMode
 import com.abuhaiba.scanner.data.ScannerRepository
 import com.abuhaiba.scanner.engine.CamScannerImportEngine
+import com.abuhaiba.scanner.engine.DocAlignerOnnx
 import com.abuhaiba.scanner.engine.DocumentEdgeDetector
 import com.abuhaiba.scanner.engine.ImageProcessor
 import kotlinx.coroutines.Dispatchers
@@ -280,6 +281,8 @@ fun ScannerCameraScreen(
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
 
+                    analysisExecutor.execute { DocAlignerOnnx.warmUp(context) }
+                    var consecutiveHits = 0
                     imageAnalysis.setAnalyzer(analysisExecutor) { image ->
                         try {
                             val now = System.currentTimeMillis()
@@ -287,15 +290,17 @@ fun ScannerCameraScreen(
                             if (currentAutoDetect &&
                                 currentActiveCorner == -1 &&
                                 size.width > 0 && size.height > 0 &&
-                                now - lastDetectionAt >= 90L
+                                now - lastDetectionAt >= 100L
                             ) {
                                 lastDetectionAt = now
-                                val detectedInImg = DocumentEdgeDetector.detectFromImageProxy(image)
+                                val detectedInImg = DocAlignerOnnx.detectFromImageProxy(context, image)
+                                    ?: if (!DocAlignerOnnx.isAvailable()) DocumentEdgeDetector.detectFromImageProxy(image) else null
                                 val rot = ((image.imageInfo.rotationDegrees % 360) + 360) % 360
                                 val imgW = (if (rot == 90 || rot == 270) image.height else image.width).toFloat()
                                 val imgH = (if (rot == 90 || rot == 270) image.width else image.height).toFloat()
 
                                 if (detectedInImg != null) {
+                                    consecutiveHits++
                                     lastGoodDetectionAt = now
                                     val mappedInView = DocumentEdgeDetector.mapImageQuadToViewQuad(
                                         imageQuad = detectedInImg,
@@ -305,18 +310,22 @@ fun ScannerCameraScreen(
                                         imageHeight = imgH
                                     )
                                     val clamped = clampQuadToSafeArea(mappedInView)
+                                    val confirmed = consecutiveHits >= 2
                                     ContextCompat.getMainExecutor(context).execute {
                                         if (currentAutoDetect && currentActiveCorner == -1) {
-                                            frameQuad = DocumentEdgeDetector.smoothQuad(frameQuad, clamped, alpha = 0.30f)
-                                            isPageDetected = true
+                                            frameQuad = DocumentEdgeDetector.smoothQuad(frameQuad, clamped, alpha = 0.42f)
+                                            if (confirmed) isPageDetected = true
                                         }
                                     }
-                                } else if (now - lastGoodDetectionAt > 700L) {
-                                    ContextCompat.getMainExecutor(context).execute {
-                                        if (currentAutoDetect && currentActiveCorner == -1 && isPageDetected) {
-                                            val fallback = defaultFrameQuadFor(currentMode, size)
-                                            frameQuad = DocumentEdgeDetector.smoothQuad(frameQuad, fallback, alpha = 0.14f)
-                                            isPageDetected = false
+                                } else {
+                                    consecutiveHits = 0
+                                    if (now - lastGoodDetectionAt > 600L) {
+                                        ContextCompat.getMainExecutor(context).execute {
+                                            if (currentAutoDetect && currentActiveCorner == -1 && isPageDetected) {
+                                                val fallback = defaultFrameQuadFor(currentMode, size)
+                                                frameQuad = DocumentEdgeDetector.smoothQuad(frameQuad, fallback, alpha = 0.20f)
+                                                isPageDetected = false
+                                            }
                                         }
                                     }
                                 }
