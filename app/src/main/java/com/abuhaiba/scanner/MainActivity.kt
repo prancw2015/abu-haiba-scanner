@@ -113,53 +113,105 @@ class MainActivity : ComponentActivity() {
                     }
 
                     var pendingAppendDocId by remember { mutableStateOf<String?>(null) }
+                    var pendingScanMode by remember { mutableStateOf(ScanMode.BATCH) }
 
                     val mlKitScannerLauncher = rememberLauncherForActivityResult(
                         ActivityResultContracts.StartIntentSenderForResult()
                     ) { result ->
+                        val activeMode = pendingScanMode
+                        val appendTarget = pendingAppendDocId
+                        pendingAppendDocId = null
                         if (result.resultCode == Activity.RESULT_OK) {
                             val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
                             val uris = scanResult?.pages?.map { it.imageUri }.orEmpty()
-                            val appendTarget = pendingAppendDocId
-                            pendingAppendDocId = null
                             if (uris.isNotEmpty()) {
                                 scope.launch {
-                                    val bitmaps = uris.mapNotNull { uri ->
+                                    val rawBitmaps = uris.mapNotNull { uri ->
                                         ImageProcessor.decodeUriWithExif(this@MainActivity, uri)
                                     }
-                                    if (bitmaps.isNotEmpty()) {
+                                    if (rawBitmaps.isNotEmpty()) {
+                                        val processedBitmaps = when (activeMode) {
+                                            ScanMode.ID_CARD -> listOf(
+                                                ImageProcessor.composeIdCardOnA4(
+                                                    front = rawBitmaps[0],
+                                                    back = rawBitmaps.getOrNull(1),
+                                                    copies = 1
+                                                )
+                                            )
+                                            ScanMode.PHOTO_ID -> listOf(
+                                                ImageProcessor.composePassportPhotoSheet(rawBitmaps[0])
+                                            )
+                                            ScanMode.BOOK -> rawBitmaps.flatMap {
+                                                ImageProcessor.splitBookSpread(it)
+                                            }
+                                            ScanMode.TIMESTAMP -> rawBitmaps.map {
+                                                ImageProcessor.stampTimestamp(it)
+                                            }
+                                            else -> rawBitmaps
+                                        }
+
+                                        val autoFilter = when (activeMode) {
+                                            ScanMode.WHITEBOARD -> FilterType.BW
+                                            ScanMode.RESTORE -> FilterType.LIGHTEN
+                                            else -> FilterType.ORIGINAL
+                                        }
+
+                                        val titlePrefix = when (activeMode) {
+                                            ScanMode.ID_CARD -> "بطاقة"
+                                            ScanMode.PHOTO_ID -> "صور شخصية"
+                                            ScanMode.BOOK -> "كتاب"
+                                            ScanMode.WHITEBOARD -> "سبورة"
+                                            ScanMode.TIMESTAMP -> "موثّق بالتاريخ"
+                                            ScanMode.RESTORE -> "صورة محسّنة"
+                                            ScanMode.RECEIPT -> "إيصال"
+                                            else -> "مسح"
+                                        }
+
+                                        val folderId = if (activeMode == ScanMode.ID_CARD || activeMode == ScanMode.PHOTO_ID) {
+                                            "ids"
+                                        } else {
+                                            "all"
+                                        }
+
                                         val docId = if (appendTarget != null) {
                                             app.repository.addPagesToDocument(
                                                 appendTarget,
-                                                bitmaps,
-                                                filter = FilterType.ORIGINAL
+                                                processedBitmaps,
+                                                filter = autoFilter
                                             )?.id ?: appendTarget
                                         } else {
                                             app.repository.createDocumentWithBitmaps(
-                                                title = app.repository.generateDefaultTitle("مسح"),
-                                                bitmaps = bitmaps,
-                                                folderId = "all",
-                                                source = DocumentSource.CAMERA,
-                                                filter = FilterType.ORIGINAL
+                                                title = app.repository.generateDefaultTitle(titlePrefix),
+                                                bitmaps = processedBitmaps,
+                                                folderId = folderId,
+                                                source = if (activeMode == ScanMode.ID_CARD) DocumentSource.ID_CARD else DocumentSource.CAMERA,
+                                                filter = autoFilter
                                             ).id
                                         }
-                                        bitmaps.forEach { it.recycle() }
+
+                                        processedBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+                                        rawBitmaps.forEach { if (!it.isRecycled) it.recycle() }
+
                                         if (appendTarget == null) {
                                             navController.navigate("doc/$docId")
                                         }
                                     }
                                 }
                             }
-                        } else {
-                            pendingAppendDocId = null
                         }
                     }
 
-                    fun launchSmartAiScanner(appendDocId: String? = null, fallbackMode: ScanMode = ScanMode.BATCH) {
+                    fun launchSmartAiScanner(appendDocId: String? = null, mode: ScanMode = ScanMode.BATCH) {
                         pendingAppendDocId = appendDocId
+                        pendingScanMode = mode
+                        val pageLimit = when (mode) {
+                            ScanMode.SINGLE, ScanMode.PHOTO_ID -> 1
+                            ScanMode.ID_CARD -> 2
+                            else -> 50
+                        }
                         val options = GmsDocumentScannerOptions.Builder()
                             .setGalleryImportAllowed(true)
-                            .setPageLimit(50)
+                            .setPageLimit(pageLimit)
                             .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
                             .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
                             .build()
@@ -175,7 +227,7 @@ class MainActivity : ComponentActivity() {
                                     "جاري فتح الكاميرا البديلة...",
                                     Toast.LENGTH_SHORT
                                 ).show()
-                                navController.navigate("camera/${fallbackMode.name}/${appendDocId ?: "none"}")
+                                navController.navigate("camera/${mode.name}/${appendDocId ?: "none"}")
                             }
                     }
 
@@ -228,13 +280,7 @@ class MainActivity : ComponentActivity() {
                                     snapshot = snapshot,
                                     repository = app.repository,
                                     onOpenDocument = { id -> navController.navigate("doc/$id") },
-                                    onStartScan = { mode ->
-                                        if (mode == ScanMode.SINGLE || mode == ScanMode.BATCH) {
-                                            launchSmartAiScanner(null, mode)
-                                        } else {
-                                            navController.navigate("camera/${mode.name}/none")
-                                        }
-                                    },
+                                    onStartScan = { mode -> launchSmartAiScanner(null, mode) },
                                     onImportImages = { imagesImportLauncher.launch("image/*") },
                                     onImportPdf = { pdfImportLauncher.launch(arrayOf("application/pdf")) },
                                     onImportZip = { zipImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
@@ -245,13 +291,7 @@ class MainActivity : ComponentActivity() {
                                 ToolsScreen(
                                     snapshot = snapshot,
                                     repository = app.repository,
-                                    onStartScan = { mode ->
-                                        if (mode == ScanMode.SINGLE || mode == ScanMode.BATCH) {
-                                            launchSmartAiScanner(null, mode)
-                                        } else {
-                                            navController.navigate("camera/${mode.name}/none")
-                                        }
-                                    },
+                                    onStartScan = { mode -> launchSmartAiScanner(null, mode) },
                                     onImportPdf = { pdfImportLauncher.launch(arrayOf("application/pdf")) },
                                     onImportZip = { zipImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
                                     onOpenDocument = { id -> navController.navigate("doc/$id") }

@@ -259,7 +259,7 @@ fun ScannerCameraScreen(
         if (hasCameraPerm) {
             val previewView = remember {
                 PreviewView(context).apply {
-                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                    scaleType = PreviewView.ScaleType.FIT_CENTER
                     implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                 }
             }
