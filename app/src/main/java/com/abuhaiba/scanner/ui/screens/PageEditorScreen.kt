@@ -373,27 +373,45 @@ fun PageEditorScreen(
                     }
                 }
 
-                if (isCropMode && canvasSize.width > 0 && canvasSize.height > 0) {
+                if (isCropMode && bmp != null && canvasSize.width > 0 && canvasSize.height > 0) {
+                    val cw = canvasSize.width.toFloat()
+                    val ch = canvasSize.height.toFloat()
+                    val scale = min(cw / bmp.width.toFloat(), ch / bmp.height.toFloat())
+                    val dw = bmp.width * scale
+                    val dh = bmp.height * scale
+                    val dx = (cw - dw) * 0.5f
+                    val dy = (ch - dh) * 0.5f
+
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(Unit) {
+                            .pointerInput(bmp.width, bmp.height, canvasSize) {
                                 detectDragGestures(
                                     onDragStart = { start ->
                                         val pts = listOf(
-                                            Offset(cropQuad.topLeft.x * size.width, cropQuad.topLeft.y * size.height),
-                                            Offset(cropQuad.topRight.x * size.width, cropQuad.topRight.y * size.height),
-                                            Offset(cropQuad.bottomRight.x * size.width, cropQuad.bottomRight.y * size.height),
-                                            Offset(cropQuad.bottomLeft.x * size.width, cropQuad.bottomLeft.y * size.height)
+                                            Offset(dx + cropQuad.topLeft.x * dw, dy + cropQuad.topLeft.y * dh),
+                                            Offset(dx + cropQuad.topRight.x * dw, dy + cropQuad.topRight.y * dh),
+                                            Offset(dx + cropQuad.bottomRight.x * dw, dy + cropQuad.bottomRight.y * dh),
+                                            Offset(dx + cropQuad.bottomLeft.x * dw, dy + cropQuad.bottomLeft.y * dh)
                                         )
-                                        activeCorner = pts.indexOfFirst { hypot(it.x - start.x, it.y - start.y) < 110f }
+                                        var nearest = -1
+                                        var bestDist = Float.MAX_VALUE
+                                        pts.forEachIndexed { idx, pt ->
+                                            val d = hypot((pt.x - start.x).toDouble(), (pt.y - start.y).toDouble()).toFloat()
+                                            if (d < 110f && d < bestDist) {
+                                                bestDist = d
+                                                nearest = idx
+                                            }
+                                        }
+                                        activeCorner = nearest
                                     },
                                     onDragEnd = { activeCorner = -1 },
+                                    onDragCancel = { activeCorner = -1 },
                                     onDrag = { change, _ ->
                                         if (activeCorner < 0) return@detectDragGestures
                                         change.consume()
-                                        val nx = (change.position.x / size.width).coerceIn(0f, 1f)
-                                        val ny = (change.position.y / size.height).coerceIn(0f, 1f)
+                                        val nx = ((change.position.x - dx) / dw).coerceIn(0f, 1f)
+                                        val ny = ((change.position.y - dy) / dh).coerceIn(0f, 1f)
                                         val np = NormalizedPoint(nx, ny)
                                         cropQuad = when (activeCorner) {
                                             0 -> cropQuad.copy(topLeft = np)
@@ -406,10 +424,10 @@ fun PageEditorScreen(
                                 )
                             }
                     ) {
-                        val tl = Offset(cropQuad.topLeft.x * size.width, cropQuad.topLeft.y * size.height)
-                        val tr = Offset(cropQuad.topRight.x * size.width, cropQuad.topRight.y * size.height)
-                        val br = Offset(cropQuad.bottomRight.x * size.width, cropQuad.bottomRight.y * size.height)
-                        val bl = Offset(cropQuad.bottomLeft.x * size.width, cropQuad.bottomLeft.y * size.height)
+                        val tl = Offset(dx + cropQuad.topLeft.x * dw, dy + cropQuad.topLeft.y * dh)
+                        val tr = Offset(dx + cropQuad.topRight.x * dw, dy + cropQuad.topRight.y * dh)
+                        val br = Offset(dx + cropQuad.bottomRight.x * dw, dy + cropQuad.bottomRight.y * dh)
+                        val bl = Offset(dx + cropQuad.bottomLeft.x * dw, dy + cropQuad.bottomLeft.y * dh)
 
                         val poly = Path().apply {
                             moveTo(tl.x, tl.y); lineTo(tr.x, tr.y); lineTo(br.x, br.y); lineTo(bl.x, bl.y); close()
