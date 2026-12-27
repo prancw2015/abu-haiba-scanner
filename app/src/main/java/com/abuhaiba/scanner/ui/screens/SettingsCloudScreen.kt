@@ -21,18 +21,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,15 +47,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.abuhaiba.scanner.BuildConfig
 import com.abuhaiba.scanner.data.ScannerRepository
 import com.abuhaiba.scanner.data.ScannerStoreSnapshot
 import com.abuhaiba.scanner.engine.DriveSyncManager
-import com.abuhaiba.scanner.engine.UpdateChecker
 import com.abuhaiba.scanner.ui.components.FormatUtils
+import com.abuhaiba.scanner.updater.AppUpdater
+import com.abuhaiba.scanner.updater.InstallLaunchResult
+import com.abuhaiba.scanner.updater.UpdateCheckState
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.common.api.ApiException
 import kotlinx.coroutines.launch
@@ -62,9 +72,26 @@ fun SettingsCloudScreen(
     driveSync: DriveSyncManager
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isBusy by remember { mutableStateOf(false) }
+    var updateState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
+    var pendingInstallFile by remember { mutableStateOf<java.io.File?>(null) }
+
+    DisposableEffect(lifecycleOwner, pendingInstallFile) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val apk = pendingInstallFile
+                if (apk != null && AppUpdater.canInstallPackages(context)) {
+                    pendingInstallFile = null
+                    AppUpdater.launchInstaller(context, apk)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val signInLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
@@ -232,31 +259,203 @@ fun SettingsCloudScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("تحديثات التطبيق (GitHub)", fontWeight = FontWeight.Bold)
+                    Text("التحديث الداخلي (GitHub)", fontWeight = FontWeight.Bold)
                     Text(
                         "الإصدار الحالي: v${BuildConfig.VERSION_NAME}",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        enabled = !isBusy,
-                        onClick = {
-                            isBusy = true
-                            scope.launch {
-                                val info = UpdateChecker.checkForUpdates()
-                                statusMessage = info.messageAr
-                                isBusy = false
-                                if (info.hasUpdate && info.releaseUrl.isNotBlank()) {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.releaseUrl)))
+
+                    when (val s = updateState) {
+                        is UpdateCheckState.Idle -> {
+                            OutlinedButton(
+                                onClick = {
+                                    updateState = UpdateCheckState.Checking
+                                    scope.launch {
+                                        val res = AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+                                        res.onSuccess { info ->
+                                            if (info == null) {
+                                                updateState = UpdateCheckState.UpToDate
+                                                statusMessage = "تطبيقك على أحدث إصدار (v${BuildConfig.VERSION_NAME})"
+                                            } else {
+                                                val cached = AppUpdater.getCachedVerifiedApk(context, info)
+                                                updateState = if (cached != null) {
+                                                    UpdateCheckState.ReadyToInstall(info, cached)
+                                                } else {
+                                                    UpdateCheckState.Available(info)
+                                                }
+                                                statusMessage = "يتوفر تحديث جديد: v${info.versionName}"
+                                            }
+                                        }.onFailure { err ->
+                                            updateState = UpdateCheckState.Error(
+                                                err.message ?: "تعذر التحقق من التحديثات"
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("التحقق من وجود تحديثات")
+                            }
+                        }
+
+                        is UpdateCheckState.Checking -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.width(20.dp).height(20.dp), strokeWidth = 2.dp)
+                                Text("جاري التحقق من التحديثات...", fontSize = 13.sp)
+                            }
+                        }
+
+                        is UpdateCheckState.UpToDate -> {
+                            Text(
+                                "تطبيقك محدّث على آخر إصدار (v${BuildConfig.VERSION_NAME})",
+                                fontSize = 13.sp,
+                                color = Color(0xFF0D9488),
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { updateState = UpdateCheckState.Idle },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("إعادة التحقق")
+                            }
+                        }
+
+                        is UpdateCheckState.Available -> {
+                            Text(
+                                "تحديث متاح: ${s.info.releaseTitle} (v${s.info.versionName})",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (s.info.releaseNotes.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    s.info.releaseNotes,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (s.info.assetSizeBytes > 0L) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "الحجم: ${FormatUtils.formatBytes(s.info.assetSizeBytes)}",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Button(
+                                onClick = {
+                                    updateState = UpdateCheckState.Downloading(s.info, 0f, "جاري بدء التنزيل...")
+                                    scope.launch {
+                                        val res = AppUpdater.downloadAndInstall(context, s.info) { pct, detail ->
+                                            updateState = UpdateCheckState.Downloading(s.info, pct, detail)
+                                        }
+                                        res.onSuccess { (apkFile, installRes) ->
+                                            if (installRes == InstallLaunchResult.NEED_PERMISSION) {
+                                                pendingInstallFile = apkFile
+                                            }
+                                            updateState = UpdateCheckState.ReadyToInstall(s.info, apkFile)
+                                        }.onFailure { err ->
+                                            updateState = UpdateCheckState.Error(
+                                                err.message ?: "تعذر تنزيل التحديث"
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("تنزيل وتثبيت التحديث")
+                            }
+                            if (s.info.htmlUrl.isNotBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.info.htmlUrl)))
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.OpenInBrowser, contentDescription = null)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("فتح صفحة الإصدار", fontSize = 12.sp)
                                 }
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.SystemUpdate, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("التحقق من وجود تحديثات")
+                        }
+
+                        is UpdateCheckState.Downloading -> {
+                            Text(
+                                "جاري تنزيل الإصدار v${s.info.versionName}...",
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 13.sp
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { (s.progress / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                s.detail,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    AppUpdater.cancelDownload()
+                                    updateState = UpdateCheckState.Available(s.info)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("إلغاء التنزيل")
+                            }
+                        }
+
+                        is UpdateCheckState.ReadyToInstall -> {
+                            Text(
+                                "تم تنزيل الإصدار v${s.info.versionName} وهو جاهز للتثبيت",
+                                fontSize = 13.sp,
+                                color = Color(0xFF0D9488),
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Button(
+                                onClick = {
+                                    val res = AppUpdater.launchInstaller(context, s.apkFile)
+                                    if (res == InstallLaunchResult.NEED_PERMISSION) {
+                                        pendingInstallFile = s.apkFile
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("تثبيت الآن")
+                            }
+                        }
+
+                        is UpdateCheckState.Error -> {
+                            Text(
+                                s.message,
+                                fontSize = 12.sp,
+                                color = Color(0xFFDC2626)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { updateState = UpdateCheckState.Idle },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("إعادة المحاولة")
+                            }
+                        }
                     }
                 }
             }
