@@ -1,16 +1,16 @@
 {
-  "versionName": "1.1.2",
-  "versionCode": 13,
-  "releaseTitle": "ABU HAIBA SCANNER v1.1.2",
-  "releaseNotes": "- v1.1.2: upgrade Arabic OCR with tessdata_best, shadow-free preprocessing, 28px padding, 300 DPI hint, and language selector",
-  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.1.2",
+  "versionName": "1.1.4",
+  "versionCode": 15,
+  "releaseTitle": "ABU HAIBA SCANNER v1.1.4",
+  "releaseNotes": "- fix(editor): import CompareArrows icon for Before/After toggle\n- v1.1.4: fix AI quality enhance distorting Arabic letters (non-destructive crisp document restore)",
+  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.1.4",
   "assets": [
     {
       "name": "app-release.apk",
-      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.2/app-release.apk",
-      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.2/app-release.apk",
+      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.4/app-release.apk",
+      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.4/app-release.apk",
       "size": 53047847,
-      "sha256": "c6bf300a48137c7fd0417108a99293bad724db045e4b870409d9f631ed31baa9"
+      "sha256": "78119da010351e0a99ef62a227a8b12da59470fb9c16925c3590c8dcc397d452"
     }
   ]
 }
