@@ -1,16 +1,16 @@
 {
-  "versionName": "1.1.1",
-  "versionCode": 12,
-  "releaseTitle": "ABU HAIBA SCANNER v1.1.1",
-  "releaseNotes": "- v1.1.1: offline Arabic+English OCR (Tesseract 4) and Real-ESRGAN AI super-resolution ONNX",
-  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.1.1",
+  "versionName": "1.1.2",
+  "versionCode": 13,
+  "releaseTitle": "ABU HAIBA SCANNER v1.1.2",
+  "releaseNotes": "- v1.1.2: upgrade Arabic OCR with tessdata_best, shadow-free preprocessing, 28px padding, 300 DPI hint, and language selector",
+  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.1.2",
   "assets": [
     {
       "name": "app-release.apk",
-      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.1/app-release.apk",
-      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.1/app-release.apk",
-      "size": 53031459,
-      "sha256": "ffd3a68ab0329f7923978d19af09d9a1a89b2d7b05e5ee2c09bc34bd45c70c55"
+      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.2/app-release.apk",
+      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.2/app-release.apk",
+      "size": 53047847,
+      "sha256": "c6bf300a48137c7fd0417108a99293bad724db045e4b870409d9f631ed31baa9"
     }
   ]
 }
