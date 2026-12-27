@@ -1,16 +1,16 @@
 {
-  "versionName": "1.0.5",
-  "versionCode": 6,
-  "releaseTitle": "ABU HAIBA SCANNER v1.0.5",
-  "releaseNotes": "- chore(release): bump to v1.0.5 for permanently signed release APK",
-  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.0.5",
+  "versionName": "1.0.6",
+  "versionCode": 7,
+  "releaseTitle": "ABU HAIBA SCANNER v1.0.6",
+  "releaseNotes": "- feat(scanner): integrate Google ML Kit AI Document Scanner with custom camera fallback (v1.0.6)",
+  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.0.6",
   "assets": [
     {
       "name": "app-release.apk",
-      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.5/app-release.apk",
-      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.5/app-release.apk",
-      "size": 14219141,
-      "sha256": "abd76d6f541e02f360c7bf3b170c3349222e9c6acc8b6922ee1f3fdf50794b92"
+      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.6/app-release.apk",
+      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.6/app-release.apk",
+      "size": 14450693,
+      "sha256": "b956c08dc73916c605efc1cea7b849a412fdb0c5c456f0997f37225959c258c6"
     }
   ]
 }
