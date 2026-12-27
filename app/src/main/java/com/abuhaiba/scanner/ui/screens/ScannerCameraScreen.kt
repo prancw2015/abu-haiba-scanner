@@ -87,6 +87,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.abuhaiba.scanner.data.CropQuad
 import com.abuhaiba.scanner.data.DocumentSource
+import com.abuhaiba.scanner.data.FilterType
 import com.abuhaiba.scanner.data.NormalizedPoint
 import com.abuhaiba.scanner.data.ScanMode
 import com.abuhaiba.scanner.data.ScannerRepository
@@ -193,26 +194,53 @@ fun ScannerCameraScreen(
         if (capturedBitmaps.isEmpty() || isSaving) return
         isSaving = true
         scope.launch {
-            val listToSave = if (mode == ScanMode.ID_CARD && capturedBitmaps.size >= 1) {
-                val a4 = ImageProcessor.composeIdCardOnA4(
-                    front = capturedBitmaps[0],
-                    back = capturedBitmaps.getOrNull(1),
-                    copies = 1
-                )
-                listOf(a4)
-            } else {
-                capturedBitmaps.toList()
+            val listToSave = when (mode) {
+                ScanMode.ID_CARD -> {
+                    val a4 = ImageProcessor.composeIdCardOnA4(
+                        front = capturedBitmaps[0],
+                        back = capturedBitmaps.getOrNull(1),
+                        copies = 1
+                    )
+                    listOf(a4)
+                }
+                ScanMode.PHOTO_ID -> {
+                    listOf(ImageProcessor.composePassportPhotoSheet(capturedBitmaps[0]))
+                }
+                ScanMode.BOOK -> {
+                    capturedBitmaps.flatMap { ImageProcessor.splitBookSpread(it) }
+                }
+                ScanMode.TIMESTAMP -> {
+                    capturedBitmaps.map { ImageProcessor.stampTimestamp(it) }
+                }
+                else -> capturedBitmaps.toList()
+            }
+
+            val autoFilter = when (mode) {
+                ScanMode.WHITEBOARD -> FilterType.BW
+                ScanMode.RESTORE -> FilterType.LIGHTEN
+                ScanMode.PHOTO_ID -> FilterType.ORIGINAL
+                else -> repository.state.value.settings.defaultFilter
+            }
+
+            val titlePrefix = when (mode) {
+                ScanMode.ID_CARD -> "بطاقة"
+                ScanMode.PHOTO_ID -> "صور شخصية"
+                ScanMode.BOOK -> "كتاب"
+                ScanMode.WHITEBOARD -> "سبورة"
+                ScanMode.TIMESTAMP -> "موثّق بالتاريخ"
+                ScanMode.RESTORE -> "صورة محسّنة"
+                else -> "مسح"
             }
 
             val resultDocId = if (appendToDocId != null) {
-                repository.addPagesToDocument(appendToDocId, listToSave)?.id ?: appendToDocId
+                repository.addPagesToDocument(appendToDocId, listToSave, filter = autoFilter)?.id ?: appendToDocId
             } else {
                 repository.createDocumentWithBitmaps(
-                    title = if (mode == ScanMode.ID_CARD) repository.generateDefaultTitle("بطاقة")
-                    else repository.generateDefaultTitle("مسح"),
+                    title = repository.generateDefaultTitle(titlePrefix),
                     bitmaps = listToSave,
-                    folderId = if (mode == ScanMode.ID_CARD) "ids" else "all",
-                    source = if (mode == ScanMode.ID_CARD) DocumentSource.ID_CARD else DocumentSource.CAMERA
+                    folderId = if (mode == ScanMode.ID_CARD || mode == ScanMode.PHOTO_ID) "ids" else "all",
+                    source = if (mode == ScanMode.ID_CARD) DocumentSource.ID_CARD else DocumentSource.CAMERA,
+                    filter = autoFilter
                 ).id
             }
             capturedBitmaps.forEach { it.recycle() }
@@ -572,7 +600,7 @@ fun ScannerCameraScreen(
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
                     modifier = Modifier.padding(bottom = 12.dp)
                 ) {
-                    items(listOf(ScanMode.SINGLE, ScanMode.BATCH, ScanMode.ID_CARD, ScanMode.BOOK, ScanMode.RECEIPT)) { m ->
+                    items(ScanMode.entries) { m ->
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.clickable {

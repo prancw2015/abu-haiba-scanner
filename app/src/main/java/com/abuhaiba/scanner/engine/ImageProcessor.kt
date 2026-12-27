@@ -291,4 +291,88 @@ object ImageProcessor {
         canvas.drawRect(dx, dy, dx + dw, dy + dh, borderPaint)
         if (scaled !== bmp) scaled.recycle()
     }
+
+    /**
+     * Splits a two-page book spread down the center into two separate pages (RTL: right page first).
+     */
+    fun splitBookSpread(source: Bitmap): List<Bitmap> {
+        val w = source.width
+        val h = source.height
+        val half = w / 2
+        if (half < 100 || h < 100) return listOf(source)
+        val rightPage = Bitmap.createBitmap(source, half, 0, w - half, h)
+        val leftPage = Bitmap.createBitmap(source, 0, 0, half, h)
+        return listOf(rightPage, leftPage)
+    }
+
+    /**
+     * Stamps a clean semi-transparent date & time badge onto the bottom-right corner of the photo.
+     */
+    fun stampTimestamp(source: Bitmap): Bitmap {
+        val out = source.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(out)
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd  HH:mm", java.util.Locale.US)
+        val label = sdf.format(java.util.Date())
+
+        val textSize = (min(out.width, out.height) * 0.036f).coerceIn(22f, 58f)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            this.textSize = textSize
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(165, 15, 23, 42)
+            style = Paint.Style.FILL
+        }
+
+        val padX = textSize * 0.55f
+        val padY = textSize * 0.35f
+        val textW = textPaint.measureText(label)
+        val margin = textSize * 0.8f
+        val rectLeft = out.width - margin - textW - padX * 2f
+        val rectTop = out.height - margin - textSize - padY * 2f
+        val rectRight = out.width - margin
+        val rectBottom = out.height - margin
+        val rect = android.graphics.RectF(rectLeft, rectTop, rectRight, rectBottom)
+        canvas.drawRoundRect(rect, textSize * 0.35f, textSize * 0.35f, bgPaint)
+        canvas.drawText(label, rectLeft + padX, rectBottom - padY - textPaint.descent() * 0.4f, textPaint)
+        return out
+    }
+
+    /**
+     * Composes an 8-copy printable passport / ID photo sheet (4x2 grid) on a crisp white A4 canvas.
+     */
+    fun composePassportPhotoSheet(photo: Bitmap): Bitmap {
+        val a4W = 1240
+        val a4H = 1754
+        val out = Bitmap.createBitmap(a4W, a4H, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val borderPaint = Paint().apply {
+            color = Color.LTGRAY
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+
+        val cols = 4
+        val rows = 2
+        val cellW = 240f // ~40mm @ 150 DPI
+        val cellH = 310f // ~52mm @ 150 DPI
+        val gap = 36f
+        val totalW = cols * cellW + (cols - 1) * gap
+        val totalH = rows * cellH + (rows - 1) * gap
+        val startX = (a4W - totalW) * 0.5f
+        val startY = (a4H - totalH) * 0.5f
+
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                val x = startX + c * (cellW + gap)
+                val y = startY + r * (cellH + gap)
+                drawFitBitmap(canvas, photo, x, y, cellW, cellH, paint, borderPaint)
+            }
+        }
+        return out
+    }
 }

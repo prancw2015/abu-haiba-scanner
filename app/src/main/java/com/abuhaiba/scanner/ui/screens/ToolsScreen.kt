@@ -15,13 +15,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Portrait
 import androidx.compose.material.icons.filled.RestoreFromTrash
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -43,12 +49,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.abuhaiba.scanner.data.ScanMode
 import com.abuhaiba.scanner.data.ScannerRepository
 import com.abuhaiba.scanner.data.ScannerStoreSnapshot
+import com.abuhaiba.scanner.engine.ExportEngine
+import com.abuhaiba.scanner.engine.QuickBeamBridge
 import com.abuhaiba.scanner.ui.components.SignaturePadDialog
 import kotlinx.coroutines.launch
 
@@ -61,8 +70,10 @@ fun ToolsScreen(
     onImportZip: () -> Unit,
     onOpenDocument: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showMergeDialog by remember { mutableStateOf(false) }
+    var showWordDialog by remember { mutableStateOf(false) }
     var showTrashDialog by remember { mutableStateOf(false) }
     var showSigPad by remember { mutableStateOf(false) }
     val selectedMergeIds = remember { mutableStateListOf<String>() }
@@ -90,6 +101,60 @@ fun ToolsScreen(
             Spacer(Modifier.height(6.dp))
         }
 
+        item {
+            ToolCard(
+                title = "مسح الكتب (تقسيم صفحتين تلقائياً)",
+                subtitle = "صوّر صفحتين متقابلتين ويفصلهما تلقائياً إلى صفحتين مرتبتين",
+                icon = Icons.Default.MenuBook,
+                color = Color(0xFF0F766E),
+                onClick = { onStartScan(ScanMode.BOOK) }
+            )
+        }
+        item {
+            ToolCard(
+                title = "صانع الصور ID / جواز (8 صور A4)",
+                subtitle = "يرتّب 8 نسخ من صورتك الشخصية على ورقة A4 جاهزة للطباعة",
+                icon = Icons.Default.Portrait,
+                color = Color(0xFF2563EB),
+                onClick = { onStartScan(ScanMode.PHOTO_ID) }
+            )
+        }
+        item {
+            ToolCard(
+                title = "مسح السبورة البيضاء",
+                subtitle = "يزيل الانعكاس ويوضح الكتابة على السبورة تلقائياً",
+                icon = Icons.Default.Tv,
+                color = Color(0xFF0891B2),
+                onClick = { onStartScan(ScanMode.WHITEBOARD) }
+            )
+        }
+        item {
+            ToolCard(
+                title = "تصوير بطابع زمني (تاريخ ووقت)",
+                subtitle = "يضيف التاريخ والوقت تلقائياً أسفل الصورة للتوثيق",
+                icon = Icons.Default.Schedule,
+                color = Color(0xFFCA8A04),
+                onClick = { onStartScan(ScanMode.TIMESTAMP) }
+            )
+        }
+        item {
+            ToolCard(
+                title = "استعادة وتحسين الصور",
+                subtitle = "يفتّح ويحسّن وضوح الصور القديمة أو منخفضة الإضاءة",
+                icon = Icons.Default.AutoFixHigh,
+                color = Color(0xFF9333EA),
+                onClick = { onStartScan(ScanMode.RESTORE) }
+            )
+        }
+        item {
+            ToolCard(
+                title = "تصدير مستند إلى Word (.doc)",
+                subtitle = "حوّل أي مستند ممسوح لملف Word جاهز للفتح والمشاركة",
+                icon = Icons.Default.Description,
+                color = Color(0xFF1D4ED8),
+                onClick = { showWordDialog = true }
+            )
+        }
         item {
             ToolCard(
                 title = "استيراد PDF من CamScanner (قابل للتعديل)",
@@ -225,6 +290,41 @@ fun ToolsScreen(
                 repository.saveSignature(label, bmp)
                 showSigPad = false
             }
+        )
+    }
+
+    if (showWordDialog) {
+        AlertDialog(
+            onDismissRequest = { showWordDialog = false },
+            title = { Text("اختر مستنداً لتصديره إلى Word") },
+            text = {
+                if (activeDocs.isEmpty()) {
+                    Text("لا توجد مستندات بعد")
+                } else {
+                    Column {
+                        activeDocs.forEach { d ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showWordDialog = false
+                                        scope.launch {
+                                            val docFile = ExportEngine.exportDocumentToWordDoc(repository, d)
+                                            QuickBeamBridge.shareFile(context, docFile, "application/msword", preferQuickBeam = false)
+                                        }
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Description, contentDescription = null, tint = Color(0xFF1D4ED8))
+                                Spacer(Modifier.width(10.dp))
+                                Text("${d.title} (${d.activePages.size} ص)", fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showWordDialog = false }) { Text("إغلاق") } }
         )
     }
 }

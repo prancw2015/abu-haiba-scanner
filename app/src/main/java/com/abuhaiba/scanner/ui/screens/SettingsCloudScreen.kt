@@ -94,17 +94,24 @@ fun SettingsCloudScreen(
     }
 
     val signInLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            try {
-                val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
-                val account = task.getResult(ApiException::class.java)
-                repository.updateSettings {
-                    it.copy(accountEmail = account.email, accountName = account.displayName)
-                }
-                statusMessage = "تم تسجيل الدخول: ${account.email}"
-            } catch (e: Exception) {
-                statusMessage = "تعذر إكمال تسجيل الدخول (تأكد من إضافة SHA-1 في Google Cloud Console)"
+        val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+        try {
+            val account = task.getResult(ApiException::class.java)
+            repository.updateSettings {
+                it.copy(accountEmail = account.email, accountName = account.displayName)
             }
+            statusMessage = "تم تسجيل الدخول: ${account.email}"
+        } catch (e: ApiException) {
+            val sha1 = getAppSha1(context)
+            statusMessage = when (e.statusCode) {
+                10 -> "فشل تسجيل الدخول (DEVELOPER_ERROR #10): أضف OAuth Android Client في Google Cloud Console بالباكدج ${context.packageName} والبصمة SHA-1: $sha1"
+                12500 -> "فشل تسجيل الدخول (#12500): تأكد من تفعيل OAuth Consent Screen وإضافة حسابك كـ Test User وإضافة SHA-1: $sha1"
+                12501 -> "تم إلغاء تسجيل الدخول"
+                7 -> "لا يوجد اتصال بالإنترنت"
+                else -> "تعذر تسجيل الدخول (كود الخطأ: ${e.statusCode}) • SHA-1: $sha1"
+            }
+        } catch (e: Exception) {
+            statusMessage = "تعذر إكمال تسجيل الدخول: ${e.localizedMessage ?: "خطأ غير معروف"}"
         }
     }
 
@@ -476,5 +483,24 @@ private fun SettingSwitchRow(
     ) {
         Text(title, fontSize = 13.sp, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private fun getAppSha1(context: android.content.Context): String {
+    return try {
+        val pm = context.packageManager
+        val sigBytes = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+            info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+        } else {
+            @Suppress("DEPRECATION")
+            val info = pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNATURES)
+            @Suppress("DEPRECATION")
+            info.signatures?.firstOrNull()?.toByteArray()
+        } ?: return "غير متاح"
+        val digest = java.security.MessageDigest.getInstance("SHA-1").digest(sigBytes)
+        digest.joinToString(":") { "%02X".format(it) }
+    } catch (_: Exception) {
+        "غير متاح"
     }
 }

@@ -104,6 +104,7 @@ import com.abuhaiba.scanner.data.ScannerRepository
 import com.abuhaiba.scanner.data.ScannerStoreSnapshot
 import com.abuhaiba.scanner.engine.CamScannerImportEngine
 import com.abuhaiba.scanner.engine.DriveSyncManager
+import com.abuhaiba.scanner.engine.ExportEngine
 import com.abuhaiba.scanner.engine.PdfEngine
 import com.abuhaiba.scanner.engine.QuickBeamBridge
 import com.abuhaiba.scanner.ui.components.FormatUtils
@@ -631,6 +632,14 @@ fun DocumentDetailScreen(
                 SheetActionRow(Icons.Default.Draw, "التوقيع الإلكتروني") {
                     showMoreSheet = false
                     showSignatureDialog = true
+                }
+                SheetActionRow(Icons.Default.PictureAsPdf, "تصدير إلى Word (.doc)") {
+                    showMoreSheet = false
+                    scope.launch {
+                        val wordFile = ExportEngine.exportDocumentToWordDoc(repository, doc)
+                        snackbarHostState.showSnackbar("تم إنشاء ملف Word (${FormatUtils.formatBytes(wordFile.length())})")
+                        QuickBeamBridge.shareFile(context, wordFile, "application/msword", preferQuickBeam = false)
+                    }
                 }
                 SheetActionRow(Icons.Default.WaterDrop, "علامة مائية مخصصة") {
                     showMoreSheet = false

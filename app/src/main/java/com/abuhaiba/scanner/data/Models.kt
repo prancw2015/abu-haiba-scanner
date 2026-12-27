@@ -16,7 +16,11 @@ enum class ScanMode(val labelAr: String) {
     BATCH("متعدد"),
     ID_CARD("بطاقة"),
     BOOK("كتاب"),
-    RECEIPT("إيصال")
+    RECEIPT("إيصال"),
+    WHITEBOARD("سبورة بيضاء"),
+    TIMESTAMP("طابع زمني"),
+    PHOTO_ID("صور ID"),
+    RESTORE("استعادة الصورة")
 }
 
 enum class SyncState(val labelAr: String) {
