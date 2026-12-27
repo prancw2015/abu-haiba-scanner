@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
@@ -435,7 +436,7 @@ fun PageEditorScreen(
                     }
                     IconButton(onClick = { showBeforeOriginal = !showBeforeOriginal }) {
                         Icon(
-                            Icons.Default.Compare,
+                            Icons.Default.CompareArrows,
                             contentDescription = "مقارنة قبل وبعد",
                             tint = if (showBeforeOriginal) Color(0xFFFBBF24) else Color.White
                         )
