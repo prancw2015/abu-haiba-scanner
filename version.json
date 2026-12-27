@@ -1,0 +1,16 @@
+{
+  "versionName": "1.0.1",
+  "versionCode": 2,
+  "releaseTitle": "ABU HAIBA SCANNER v1.0.1",
+  "releaseNotes": "- ci: add android-release.yml matching abu-haiba-saver and bump to v1.0.1\n- fix(editor): map manual crop quad to fitted image bounds instead of letterboxed box\n- feat(ui): CamScanner-style camera controls, grid/batch view, More sheet, and brush editor\n- feat(updater): add GitHub Releases in-app downloader and installer\n- feat(camera): responsive live page framing and strict frame cropping\n- ci: align GitHub Actions versions with abu-haiba-saver\n- Initial commit: ABU HAIBA Scanner v1.0.0",
+  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.0.1",
+  "assets": [
+    {
+      "name": "abu-haiba-scanner-v1.0.1.apk",
+      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.1/abu-haiba-scanner-v1.0.1.apk",
+      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.1/abu-haiba-scanner-v1.0.1.apk",
+      "size": 21139816,
+      "sha256": "2cf37a84ca50fbd9e5d29623053b25bef05105a4079ad3ce1103c7677cbdfc12"
+    }
+  ]
+}
