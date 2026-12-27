@@ -1,0 +1,235 @@
+package com.abuhaiba.scanner
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.abuhaiba.scanner.data.ScanMode
+import com.abuhaiba.scanner.engine.CamScannerImportEngine
+import com.abuhaiba.scanner.ui.screens.DocumentDetailScreen
+import com.abuhaiba.scanner.ui.screens.HomeScreen
+import com.abuhaiba.scanner.ui.screens.PageEditorScreen
+import com.abuhaiba.scanner.ui.screens.ScannerCameraScreen
+import com.abuhaiba.scanner.ui.screens.SettingsCloudScreen
+import com.abuhaiba.scanner.ui.screens.ToolsScreen
+import com.abuhaiba.scanner.ui.theme.AbuHaibaScannerTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val app = application as ScannerApp
+
+        val sharedPdfOrImageUri: Uri? = if (intent?.action == Intent.ACTION_SEND) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+        } else null
+        val sharedMime = intent?.type
+
+        setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                AbuHaibaScannerTheme {
+                    val navController = rememberNavController()
+                    val scope = rememberCoroutineScope()
+                    val snapshot by app.repository.state.collectAsState()
+                    val backStack by navController.currentBackStackEntryAsState()
+                    val currentRoute = backStack?.destination?.route
+
+                    val pdfImportLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+                        if (uri != null) {
+                            scope.launch {
+                                val doc = CamScannerImportEngine.importPdfAsEditableDocument(this@MainActivity, app.repository, uri)
+                                if (doc != null) navController.navigate("doc/${doc.id}")
+                            }
+                        }
+                    }
+
+                    val zipImportLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+                        if (uri != null) {
+                            scope.launch {
+                                val doc = CamScannerImportEngine.importZipAsEditableDocument(this@MainActivity, app.repository, uri)
+                                if (doc != null) navController.navigate("doc/${doc.id}")
+                            }
+                        }
+                    }
+
+                    val imagesImportLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.GetMultipleContents()
+                    ) { uris ->
+                        if (uris.isNotEmpty()) {
+                            scope.launch {
+                                val doc = CamScannerImportEngine.importImagesAsDocument(this@MainActivity, app.repository, uris)
+                                if (doc != null) navController.navigate("doc/${doc.id}")
+                            }
+                        }
+                    }
+
+                    LaunchedEffect(sharedPdfOrImageUri) {
+                        if (sharedPdfOrImageUri != null) {
+                            val imported = if (sharedMime == "application/pdf") {
+                                CamScannerImportEngine.importPdfAsEditableDocument(this@MainActivity, app.repository, sharedPdfOrImageUri)
+                            } else {
+                                CamScannerImportEngine.importImagesAsDocument(this@MainActivity, app.repository, listOf(sharedPdfOrImageUri))
+                            }
+                            if (imported != null) navController.navigate("doc/${imported.id}")
+                        }
+                    }
+
+                    val showBottomBar = currentRoute in listOf("home", "tools", "cloud")
+
+                    Scaffold(
+                        bottomBar = {
+                            if (showBottomBar) {
+                                NavigationBar {
+                                    NavigationBarItem(
+                                        selected = currentRoute == "home",
+                                        onClick = { navController.navigate("home") { launchSingleTop = true } },
+                                        icon = { Icon(Icons.Default.Description, contentDescription = null) },
+                                        label = { Text("المستندات") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = currentRoute == "tools",
+                                        onClick = { navController.navigate("tools") { launchSingleTop = true } },
+                                        icon = { Icon(Icons.Default.Build, contentDescription = null) },
+                                        label = { Text("الأدوات") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = currentRoute == "cloud",
+                                        onClick = { navController.navigate("cloud") { launchSingleTop = true } },
+                                        icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
+                                        label = { Text("السحابة") }
+                                    )
+                                }
+                            }
+                        }
+                    ) { innerPadding ->
+                        NavHost(
+                            navController = navController,
+                            startDestination = "home",
+                            modifier = Modifier.padding(innerPadding)
+                        ) {
+                            composable("home") {
+                                HomeScreen(
+                                    snapshot = snapshot,
+                                    repository = app.repository,
+                                    onOpenDocument = { id -> navController.navigate("doc/$id") },
+                                    onStartScan = { mode -> navController.navigate("camera/${mode.name}/none") },
+                                    onImportImages = { imagesImportLauncher.launch("image/*") },
+                                    onImportPdf = { pdfImportLauncher.launch(arrayOf("application/pdf")) },
+                                    onImportZip = { zipImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
+                                    onOpenCloudSettings = { navController.navigate("cloud") }
+                                )
+                            }
+                            composable("tools") {
+                                ToolsScreen(
+                                    snapshot = snapshot,
+                                    repository = app.repository,
+                                    onStartScan = { mode -> navController.navigate("camera/${mode.name}/none") },
+                                    onImportPdf = { pdfImportLauncher.launch(arrayOf("application/pdf")) },
+                                    onImportZip = { zipImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
+                                    onOpenDocument = { id -> navController.navigate("doc/$id") }
+                                )
+                            }
+                            composable("cloud") {
+                                SettingsCloudScreen(
+                                    snapshot = snapshot,
+                                    repository = app.repository,
+                                    driveSync = app.driveSync
+                                )
+                            }
+                            composable(
+                                route = "camera/{mode}/{appendDocId}",
+                                arguments = listOf(
+                                    navArgument("mode") { type = NavType.StringType },
+                                    navArgument("appendDocId") { type = NavType.StringType }
+                                )
+                            ) { entry ->
+                                val modeName = entry.arguments?.getString("mode") ?: ScanMode.BATCH.name
+                                val appendId = entry.arguments?.getString("appendDocId")?.takeIf { it != "none" }
+                                ScannerCameraScreen(
+                                    initialMode = runCatching { ScanMode.valueOf(modeName) }.getOrDefault(ScanMode.BATCH),
+                                    appendToDocId = appendId,
+                                    repository = app.repository,
+                                    onDone = { docId ->
+                                        navController.popBackStack()
+                                        if (appendId == null) navController.navigate("doc/$docId")
+                                    },
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(
+                                route = "doc/{docId}",
+                                arguments = listOf(navArgument("docId") { type = NavType.StringType })
+                            ) { entry ->
+                                val docId = entry.arguments?.getString("docId") ?: return@composable
+                                DocumentDetailScreen(
+                                    docId = docId,
+                                    snapshot = snapshot,
+                                    repository = app.repository,
+                                    driveSync = app.driveSync,
+                                    onEditPage = { pageId -> navController.navigate("edit/$docId/$pageId") },
+                                    onAddPagesViaCamera = { navController.navigate("camera/${ScanMode.BATCH.name}/$docId") },
+                                    onOpenCloudSettings = { navController.navigate("cloud") },
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                            composable(
+                                route = "edit/{docId}/{pageId}",
+                                arguments = listOf(
+                                    navArgument("docId") { type = NavType.StringType },
+                                    navArgument("pageId") { type = NavType.StringType }
+                                )
+                            ) { entry ->
+                                val docId = entry.arguments?.getString("docId") ?: return@composable
+                                val pageId = entry.arguments?.getString("pageId") ?: return@composable
+                                PageEditorScreen(
+                                    docId = docId,
+                                    pageId = pageId,
+                                    repository = app.repository,
+                                    onSaved = { navController.popBackStack() },
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

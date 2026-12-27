@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Deep Emerald-Teal rounded backdrop -->
+    <path
+        android:fillColor="#0D9488"
+        android:pathData="M24,10 L84,10 C91.7,10 98,16.3 98,24 L98,84 C98,91.7 91.7,98 84,98 L24,98 C16.3,98 10,91.7 10,84 L10,24 C10,16.3 16.3,10 24,10 Z" />
+    <!-- Document page silhouette -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,26 L62,26 L74,38 L74,80 C74,81.7 72.7,83 71,83 L34,83 C32.3,83 31,81.7 31,80 L31,29 C31,27.3 32.3,26 34,26 Z" />
+    <!-- Folded corner -->
+    <path
+        android:fillColor="#CCFBF1"
+        android:pathData="M62,26 L74,38 L62,38 Z" />
+    <!-- Scanner laser line -->
+    <path
+        android:fillColor="#14B8A6"
+        android:pathData="M25,53 L83,53 L83,57 L25,57 Z" />
+    <!-- Text lines -->
+    <path
+        android:fillColor="#94A3B8"
+        android:pathData="M39,44 L56,44 L56,47 L39,47 Z" />
+    <path
+        android:fillColor="#94A3B8"
+        android:pathData="M39,64 L66,64 L66,67 L39,67 Z" />
+    <path
+        android:fillColor="#CBD5E1"
+        android:pathData="M39,72 L60,72 L60,75 L39,75 Z" />
+</vector>

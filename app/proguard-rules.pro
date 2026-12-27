@@ -1,0 +1,3 @@
+-keep class com.abuhaiba.scanner.data.** { *; }
+-keepattributes Signature
+-keepattributes *Annotation*
