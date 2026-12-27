@@ -116,7 +116,10 @@ class MainActivity : ComponentActivity() {
                     Scaffold(
                         bottomBar = {
                             if (showBottomBar) {
-                                NavigationBar {
+                                NavigationBar(
+                                    containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                                    tonalElevation = androidx.compose.ui.unit.Dp(4f)
+                                ) {
                                     NavigationBarItem(
                                         selected = currentRoute == "home",
                                         onClick = { navController.navigate("home") { launchSingleTop = true } },

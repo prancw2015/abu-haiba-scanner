@@ -271,6 +271,10 @@ class ScannerRepository(private val context: Context) {
         brightness: Float,
         contrast: Float,
         rotationDegrees: Int,
+        saturation: Float = 1f,
+        sharpness: Float = 0f,
+        flipHorizontal: Boolean = false,
+        flipVertical: Boolean = false,
         applyFilterToAll: Boolean = false
     ) = withContext(Dispatchers.IO) {
         val doc = getDocument(docId) ?: return@withContext
@@ -284,13 +288,19 @@ class ScannerRepository(private val context: Context) {
             val src = BitmapFactory.decodeFile(origFile.absolutePath) ?: continue
             val q = if (page.id == pageId) cropQuad else page.cropQuad
             val rot = if (page.id == pageId) rotationDegrees else page.rotationDegrees
+            val fh = if (page.id == pageId) flipHorizontal else page.flipHorizontal
+            val fv = if (page.id == pageId) flipVertical else page.flipVertical
             val rendered = ImageProcessor.renderPage(
                 source = src,
                 cropQuad = q,
                 filter = filter,
                 brightness = brightness,
                 contrast = contrast,
-                rotationDegrees = rot
+                rotationDegrees = rot,
+                saturation = saturation,
+                sharpness = sharpness,
+                flipHorizontal = fh,
+                flipVertical = fv
             )
             FileOutputStream(getProcessedFile(docId, page)).use { out ->
                 rendered.compress(Bitmap.CompressFormat.JPEG, 90, out)
@@ -303,6 +313,10 @@ class ScannerRepository(private val context: Context) {
                 filter = filter,
                 brightness = brightness,
                 contrast = contrast,
+                saturation = saturation,
+                sharpness = sharpness,
+                flipHorizontal = fh,
+                flipVertical = fv,
                 rotationDegrees = rot,
                 updatedAt = now,
                 syncState = nextPendingState(_state.value.settings)
@@ -439,6 +453,16 @@ class ScannerRepository(private val context: Context) {
         mutate { snap ->
             snap.copy(documents = snap.documents.map { d ->
                 if (d.id == docId) d.copy(isTrashed = true, trashedAt = now, updatedAt = now) else d
+            })
+        }
+    }
+
+    fun trashDocuments(docIds: Set<String>) {
+        if (docIds.isEmpty()) return
+        val now = System.currentTimeMillis()
+        mutate { snap ->
+            snap.copy(documents = snap.documents.map { d ->
+                if (d.id in docIds) d.copy(isTrashed = true, trashedAt = now, updatedAt = now) else d
             })
         }
     }

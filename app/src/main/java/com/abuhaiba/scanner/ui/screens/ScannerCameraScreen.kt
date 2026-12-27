@@ -292,7 +292,9 @@ fun ScannerCameraScreen(
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
 
-                    analysisExecutor.execute { DocAlignerOnnx.warmUp(context) }
+                    analysisExecutor.execute {
+                        DocAlignerOnnx.warmUp(context, repository.state.value.settings.useHighAccuracyModel)
+                    }
                     var consecutiveHits = 0
                     imageAnalysis.setAnalyzer(analysisExecutor) { image ->
                         try {
@@ -301,7 +303,7 @@ fun ScannerCameraScreen(
                             if (currentAutoDetect &&
                                 currentActiveCorner == -1 &&
                                 size.width > 0 && size.height > 0 &&
-                                now - lastDetectionAt >= 100L
+                                now - lastDetectionAt >= 45L
                             ) {
                                 lastDetectionAt = now
                                 val detectedInImg = DocAlignerOnnx.detectFromImageProxy(context, image)

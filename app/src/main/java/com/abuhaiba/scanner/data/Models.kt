@@ -4,11 +4,21 @@ import java.util.UUID
 
 enum class FilterType(val labelAr: String) {
     ORIGINAL("الأصل"),
-    MAGIC_COLOR("ألوان سحرية"),
-    BW("أبيض وأسود"),
-    BW_STRONG("تباين عالي"),
+    MAGIC_COLOR("سحري بدون ظلال"),
+    BW("أبيض وأسود ذكي"),
+    BW_STRONG("تباين حاد"),
     GRAYSCALE("رمادي"),
-    LIGHTEN("تفتيح")
+    LIGHTEN("تفتيح"),
+    ECO_PRINT("توفير حبر"),
+    SHARP_TEXT("نص واضح"),
+    WARM_TONE("دافئ"),
+    BLUE_INK("حبر أزرق")
+}
+
+enum class PdfPageSize(val labelAr: String, val widthPt: Int, val heightPt: Int) {
+    A4("A4", 595, 842),
+    LETTER("Letter", 612, 792),
+    ORIGINAL("الأصلي", 0, 0)
 }
 
 enum class ScanMode(val labelAr: String) {
@@ -81,6 +91,10 @@ data class ScanPage(
     val filter: FilterType = FilterType.MAGIC_COLOR,
     val brightness: Float = 0f, // -100..100
     val contrast: Float = 1f,   // 0.5..2.0
+    val saturation: Float = 1f, // 0..2.0
+    val sharpness: Float = 0f,  // 0..1.0
+    val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
     val rotationDegrees: Int = 0,
     val ocrText: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
@@ -137,7 +151,8 @@ data class BackupSettings(
     val lastFullSyncAt: Long? = null,
     val appLockEnabled: Boolean = false,
     val appLockPin: String = "",
-    val defaultFilter: FilterType = FilterType.MAGIC_COLOR
+    val defaultFilter: FilterType = FilterType.MAGIC_COLOR,
+    val useHighAccuracyModel: Boolean = false
 )
 
 data class SyncResult(

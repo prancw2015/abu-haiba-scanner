@@ -11,7 +11,9 @@ import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import com.abuhaiba.scanner.data.PdfPageSize
 import com.abuhaiba.scanner.data.ScanDocument
+import com.abuhaiba.scanner.data.ScanPage
 import com.abuhaiba.scanner.data.ScannerRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,16 +28,62 @@ object PdfEngine {
 
     /**
      * Exports a ScanDocument to a clean, watermark-free PDF.
-     * Supports Target Size Mode (e.g. maxBytes = 2 * 1024 * 1024 for "under 2 MB").
+     * Supports Target Size Mode (e.g. maxBytes = 2 * 1024 * 1024 for "under 2 MB")
+     * and selectable page size (A4 / Letter / Original).
      */
     suspend fun exportDocumentToPdf(
         repository: ScannerRepository,
         doc: ScanDocument,
         targetMaxBytes: Long? = null,
         includeSignature: Boolean = true,
-        customWatermark: String? = doc.watermarkText
+        customWatermark: String? = doc.watermarkText,
+        pageSize: PdfPageSize = PdfPageSize.A4
     ): File = withContext(Dispatchers.IO) {
-        val safeName = doc.title.replace(Regex("[^a-zA-Z0-9\\u0600-\\u06FF _-]"), "_").ifBlank { "scan" }
+        exportPagesToPdf(
+            repository = repository,
+            doc = doc,
+            pages = doc.activePages,
+            titleOverride = doc.title,
+            targetMaxBytes = targetMaxBytes,
+            includeSignature = includeSignature,
+            customWatermark = customWatermark,
+            pageSize = pageSize
+        )
+    }
+
+    /**
+     * Exports a single ScanPage as its own standalone PDF file.
+     */
+    suspend fun exportSinglePageToPdf(
+        repository: ScannerRepository,
+        doc: ScanDocument,
+        page: ScanPage,
+        pageIndexOneBased: Int,
+        pageSize: PdfPageSize = PdfPageSize.A4
+    ): File = withContext(Dispatchers.IO) {
+        exportPagesToPdf(
+            repository = repository,
+            doc = doc,
+            pages = listOf(page),
+            titleOverride = "${doc.title}_ص${pageIndexOneBased}",
+            targetMaxBytes = null,
+            includeSignature = false,
+            customWatermark = doc.watermarkText,
+            pageSize = pageSize
+        )
+    }
+
+    private fun exportPagesToPdf(
+        repository: ScannerRepository,
+        doc: ScanDocument,
+        pages: List<ScanPage>,
+        titleOverride: String,
+        targetMaxBytes: Long?,
+        includeSignature: Boolean,
+        customWatermark: String?,
+        pageSize: PdfPageSize
+    ): File {
+        val safeName = titleOverride.replace(Regex("[^a-zA-Z0-9\\u0600-\\u06FF _-]"), "_").ifBlank { "scan" }
         val outFile = File(repository.getExportsDir(), "${safeName}_${System.currentTimeMillis() % 10000}.pdf")
 
         val signatureBmp = if (includeSignature && doc.signatureFileName != null) {
@@ -46,14 +94,13 @@ object PdfEngine {
         val qualityPresets = if (targetMaxBytes != null) {
             listOf(88 to 1900, 76 to 1600, 62 to 1350, 50 to 1100, 38 to 920)
         } else {
-            listOf(90 to 2000)
+            listOf(92 to 2100)
         }
 
         var finalBytes: ByteArray? = null
         for ((quality, maxDim) in qualityPresets) {
             val pdf = PdfDocument()
             try {
-                val pages = doc.activePages
                 for ((index, page) in pages.withIndex()) {
                     val file = repository.getProcessedFile(doc.id, page).takeIf { it.exists() }
                         ?: repository.getOriginalFile(doc.id, page)
@@ -65,19 +112,29 @@ object PdfEngine {
                     if (resized !== rawBmp) resized.recycle()
                     rawBmp.recycle()
 
-                    val pageInfo = PdfDocument.PageInfo.Builder(A4_WIDTH_PT, A4_HEIGHT_PT, index + 1).create()
+                    val (pgW, pgH) = when (pageSize) {
+                        PdfPageSize.ORIGINAL -> {
+                            val s = min(A4_WIDTH_PT.toFloat() / recompressed.width, 1000f / recompressed.height).coerceAtMost(1f)
+                            (recompressed.width * s).toInt().coerceAtLeast(200) to
+                                (recompressed.height * s).toInt().coerceAtLeast(200)
+                        }
+                        PdfPageSize.LETTER -> pageSize.widthPt to pageSize.heightPt
+                        PdfPageSize.A4 -> A4_WIDTH_PT to A4_HEIGHT_PT
+                    }
+
+                    val pageInfo = PdfDocument.PageInfo.Builder(pgW, pgH, index + 1).create()
                     val pdfPage = pdf.startPage(pageInfo)
                     val canvas: Canvas = pdfPage.canvas
                     canvas.drawColor(Color.WHITE)
 
-                    val margin = 16
-                    val availW = A4_WIDTH_PT - margin * 2
-                    val availH = A4_HEIGHT_PT - margin * 2
+                    val margin = if (pageSize == PdfPageSize.ORIGINAL) 0 else 14
+                    val availW = pgW - margin * 2
+                    val availH = pgH - margin * 2
                     val scale = min(availW.toFloat() / recompressed.width, availH.toFloat() / recompressed.height)
                     val drawW = (recompressed.width * scale).toInt()
                     val drawH = (recompressed.height * scale).toInt()
-                    val left = (A4_WIDTH_PT - drawW) / 2
-                    val top = (A4_HEIGHT_PT - drawH) / 2
+                    val left = (pgW - drawW) / 2
+                    val top = (pgH - drawH) / 2
                     canvas.drawBitmap(
                         recompressed,
                         null,
@@ -85,17 +142,15 @@ object PdfEngine {
                         Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
                     )
 
-                    // Optional user-requested custom watermark (never forced app watermark)
                     if (!customWatermark.isNullOrBlank()) {
-                        drawWatermark(canvas, customWatermark)
+                        drawWatermark(canvas, customWatermark, pgW, pgH)
                     }
 
-                    // Overlay signature on last page if attached
                     if (signatureBmp != null && index == pages.lastIndex) {
                         val sigW = 140
                         val sigH = (sigW * (signatureBmp.height.toFloat() / signatureBmp.width.coerceAtLeast(1))).toInt().coerceAtMost(80)
-                        val sigLeft = A4_WIDTH_PT - sigW - 36
-                        val sigTop = A4_HEIGHT_PT - sigH - 36
+                        val sigLeft = pgW - sigW - 36
+                        val sigTop = pgH - sigH - 36
                         canvas.drawBitmap(
                             signatureBmp,
                             null,
@@ -122,7 +177,7 @@ object PdfEngine {
         FileOutputStream(outFile).use { out ->
             out.write(finalBytes ?: ByteArray(0))
         }
-        outFile
+        return outFile
     }
 
     private fun recompressJpeg(bmp: Bitmap, quality: Int): Bitmap {
@@ -132,15 +187,15 @@ object PdfEngine {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: bmp
     }
 
-    private fun drawWatermark(canvas: Canvas, text: String) {
+    private fun drawWatermark(canvas: Canvas, text: String, pgW: Int, pgH: Int) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(42, 30, 41, 59)
             textSize = 44f
             textAlign = Paint.Align.CENTER
         }
         canvas.save()
-        canvas.rotate(-35f, A4_WIDTH_PT / 2f, A4_HEIGHT_PT / 2f)
-        canvas.drawText(text, A4_WIDTH_PT / 2f, A4_HEIGHT_PT / 2f, paint)
+        canvas.rotate(-35f, pgW / 2f, pgH / 2f)
+        canvas.drawText(text, pgW / 2f, pgH / 2f, paint)
         canvas.restore()
     }
 

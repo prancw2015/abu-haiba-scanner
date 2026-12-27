@@ -19,8 +19,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Logout
@@ -41,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,8 +61,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.abuhaiba.scanner.BuildConfig
 import com.abuhaiba.scanner.data.ScannerRepository
 import com.abuhaiba.scanner.data.ScannerStoreSnapshot
+import com.abuhaiba.scanner.engine.DocAlignerOnnx
 import com.abuhaiba.scanner.engine.DriveSyncManager
 import com.abuhaiba.scanner.engine.LocalBackupManager
+import com.abuhaiba.scanner.engine.ModelManager
 import com.abuhaiba.scanner.ui.components.FormatUtils
 import com.abuhaiba.scanner.updater.AppUpdater
 import com.abuhaiba.scanner.updater.InstallLaunchResult
@@ -81,6 +86,11 @@ fun SettingsCloudScreen(
     var isBusy by remember { mutableStateOf(false) }
     var updateState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
     var pendingInstallFile by remember { mutableStateOf<java.io.File?>(null) }
+
+    var sa24Downloaded by remember { mutableStateOf(ModelManager.isSa24Downloaded(context)) }
+    var sa24Downloading by remember { mutableStateOf(false) }
+    var sa24Progress by remember { mutableFloatStateOf(0f) }
+    var sa24Detail by remember { mutableStateOf("") }
 
     DisposableEffect(lifecycleOwner, pendingInstallFile) {
         val observer = LifecycleEventObserver { _, event ->
@@ -338,6 +348,104 @@ fun SettingsCloudScreen(
                         checked = snapshot.settings.appLockEnabled,
                         onCheckedChange = { checked -> repository.updateSettings { it.copy(appLockEnabled = checked) } }
                     )
+                }
+            }
+        }
+
+        // Optional High-Accuracy AI Edge Model (FastViT-SA24)
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("نموذج الذكاء الاصطناعي لتحديد الحواف", fontWeight = FontWeight.Bold)
+                            Text(
+                                "الافتراضي: FastViT-T8 (مدمج وسريع • 0.9906) • الاختياري: FastViT-SA24 (أعلى دقة • 0.9937 • 83 MB)",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+
+                    if (sa24Downloading) {
+                        Text("جاري تحميل FastViT-SA24...", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { (sa24Progress / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(sa24Detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = { ModelManager.cancelDownload(); sa24Downloading = false },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("إلغاء التحميل") }
+                    } else if (sa24Downloaded) {
+                        SettingSwitchRow(
+                            title = "تفعيل نموذج الدقة القصوى FastViT-SA24",
+                            checked = snapshot.settings.useHighAccuracyModel,
+                            onCheckedChange = { enabled ->
+                                repository.updateSettings { it.copy(useHighAccuracyModel = enabled) }
+                                scope.launch {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        DocAlignerOnnx.reloadModel(context, useSa24 = enabled)
+                                    }
+                                    statusMessage = if (enabled) "تم تفعيل FastViT-SA24 (الدقة القصوى)" else "تم العودة إلى FastViT-T8 (السريع)"
+                                }
+                            }
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(
+                            onClick = {
+                                ModelManager.deleteSa24(context)
+                                sa24Downloaded = false
+                                repository.updateSettings { it.copy(useHighAccuracyModel = false) }
+                                statusMessage = "تم حذف FastViT-SA24 وتحرير المساحة"
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = Color(0xFFDC2626))
+                            Spacer(Modifier.width(6.dp))
+                            Text("حذف النموذج لتحرير 83 MB", color = Color(0xFFDC2626), fontSize = 12.sp)
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                sa24Downloading = true
+                                sa24Progress = 0f
+                                sa24Detail = "جاري بدء التحميل..."
+                                scope.launch {
+                                    val res = ModelManager.downloadSa24(context) { pct, detail ->
+                                        sa24Progress = pct
+                                        sa24Detail = detail
+                                    }
+                                    sa24Downloading = false
+                                    res.onSuccess {
+                                        sa24Downloaded = true
+                                        repository.updateSettings { it.copy(useHighAccuracyModel = true) }
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            DocAlignerOnnx.reloadModel(context, useSa24 = true)
+                                        }
+                                        statusMessage = "تم تحميل وتفعيل FastViT-SA24 بنجاح!"
+                                    }.onFailure { err ->
+                                        statusMessage = err.message ?: "تعذر تحميل النموذج"
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("تحميل FastViT-SA24 (اختياري • 83 MB)", fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }

@@ -151,6 +151,7 @@ fun DocumentDetailScreen(
     var showSignatureDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var selectedTargetMb by remember { mutableStateOf<Int?>(null) }
+    var selectedPageSize by remember { mutableStateOf(com.abuhaiba.scanner.data.PdfPageSize.A4) }
     var showDeletedPagesDialog by remember { mutableStateOf(false) }
     var showCloudDeleteDialog by remember { mutableStateOf(false) }
 
@@ -772,17 +773,29 @@ fun DocumentDetailScreen(
     if (showExportDialog) {
         AlertDialog(
             onDismissRequest = { showExportDialog = false },
-            title = { Text("تصدير PDF (بدون علامة مائية)") },
+            title = { Text("تصدير وحفظ PDF") },
             text = {
                 Column {
-                    Text("اختر الحد الأقصى لحجم الملف:", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(10.dp))
+                    Text("مقاس الصفحة:", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        com.abuhaiba.scanner.data.PdfPageSize.entries.forEach { sz ->
+                            FilterChip(
+                                selected = selectedPageSize == sz,
+                                onClick = { selectedPageSize = sz },
+                                label = { Text(sz.labelAr, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("الحد الأقصى لحجم الملف:", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(null to "الأعلى", 1 to "1 MB", 2 to "2 MB", 5 to "5 MB").forEach { (mb, label) ->
                             FilterChip(
                                 selected = selectedTargetMb == mb,
                                 onClick = { selectedTargetMb = mb },
-                                label = { Text(label, fontSize = 12.sp) }
+                                label = { Text(label, fontSize = 11.sp) }
                             )
                         }
                     }
@@ -797,13 +810,26 @@ fun DocumentDetailScreen(
                     showExportDialog = false
                     scope.launch {
                         val maxBytes = selectedTargetMb?.let { it.toLong() * 1024L * 1024L }
-                        val pdf = PdfEngine.exportDocumentToPdf(repository, doc, targetMaxBytes = maxBytes)
+                        val pdf = PdfEngine.exportDocumentToPdf(repository, doc, targetMaxBytes = maxBytes, pageSize = selectedPageSize)
                         snackbarHostState.showSnackbar("تم إنشاء PDF بحجم ${FormatUtils.formatBytes(pdf.length())}")
                         QuickBeamBridge.shareFile(context, pdf, "application/pdf", preferQuickBeam = false)
                     }
-                }) { Text("تصدير ومشاركة") }
+                }) { Text("مشاركة") }
             },
-            dismissButton = { TextButton(onClick = { showExportDialog = false }) { Text("إلغاء") } }
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        showExportDialog = false
+                        scope.launch {
+                            val maxBytes = selectedTargetMb?.let { it.toLong() * 1024L * 1024L }
+                            val pdf = PdfEngine.exportDocumentToPdf(repository, doc, targetMaxBytes = maxBytes, pageSize = selectedPageSize)
+                            val res = ExportEngine.saveFileToDevice(context, pdf, "application/pdf", isImage = false)
+                            snackbarHostState.showSnackbar(res.getOrElse { it.message ?: "تعذر الحفظ" }, duration = SnackbarDuration.Long)
+                        }
+                    }) { Text("حفظ بالجهاز") }
+                    TextButton(onClick = { showExportDialog = false }) { Text("إلغاء") }
+                }
+            }
         )
     }
 

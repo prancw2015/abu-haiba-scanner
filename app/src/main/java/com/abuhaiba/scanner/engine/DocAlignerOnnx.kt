@@ -16,12 +16,16 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Embedded **DocAligner FastViT-T8** (Hybrid Vision Transformer + Conv) neural network
- * document 4-corner detector running 100% offline inside the app via **ONNX Runtime Android**.
+ * Embedded **DocAligner** neural network document 4-corner detector running 100% offline
+ * inside the app via **ONNX Runtime Android**.
  *
- * Model: `assets/docaligner_fastvit_t8.onnx` (12.5 MB, Apache-2.0, SmartDoc 2015 JI: 0.9906)
- * Input: `[1, 3, 256, 256]` float32 BGR normalized `[0..1]`
- * Output: `[1, 4, hmH, hmW]` corner heatmaps (`heatmap`)
+ * Supports two seamless models:
+ * - **FastViT-T8** (default, built-in asset, 12.5 MB, SmartDoc 2015 JI: `0.9906`, ultra-fast)
+ * - **FastViT-SA24** (optional download in Settings, 83 MB, SmartDoc 2015 JI: `0.9937`, max precision)
+ *
+ * Optimized for real-time speed:
+ * - Reusable YUV and float input buffers (zero per-frame heap allocations)
+ * - `intraOpNumThreads = 4` + `XNNPACK` acceleration
  */
 object DocAlignerOnnx {
 
@@ -41,29 +45,64 @@ object DocAlignerOnnx {
     @Volatile
     private var initFailed: Boolean = false
 
+    @Volatile
+    var activeModelLabel: String = "FastViT-T8"
+        private set
+
+    @Volatile
+    private var loadedSa24: Boolean = false
+
     private val lock = Any()
     private val reusableInput = FloatArray(3 * INPUT_SIZE * INPUT_SIZE)
+    private val reusablePixels = IntArray(INPUT_SIZE * INPUT_SIZE)
+    private var reusableY = ByteArray(0)
+    private var reusableU = ByteArray(0)
+    private var reusableV = ByteArray(0)
 
     fun isAvailable(): Boolean = session != null && !initFailed
 
-    fun warmUp(context: Context) {
-        if (session != null || initFailed) return
+    fun isUsingSa24(): Boolean = loadedSa24 && session != null
+
+    fun warmUp(context: Context, preferSa24: Boolean = false) {
+        val wantSa24 = preferSa24 && ModelManager.isSa24Downloaded(context)
+        if (session != null && loadedSa24 == wantSa24 && !initFailed) return
+        reloadModel(context, wantSa24)
+    }
+
+    fun reloadModel(context: Context, useSa24: Boolean) {
         synchronized(lock) {
-            if (session != null || initFailed) return
             try {
-                val modelBytes = context.applicationContext.assets.open(MODEL_ASSET).use { it.readBytes() }
-                val ortEnv = OrtEnvironment.getEnvironment()
+                val ortEnv = env ?: OrtEnvironment.getEnvironment().also { env = it }
                 val opts = OrtSession.SessionOptions().apply {
-                    setIntraOpNumThreads(2)
+                    setIntraOpNumThreads(4)
                     setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
                     runCatching { addXnnpack(emptyMap()) }
                 }
-                val ortSession = ortEnv.createSession(modelBytes, opts)
-                env = ortEnv
-                session = ortSession
-                inputName = ortSession.inputNames.firstOrNull() ?: "img"
+
+                val sa24File = ModelManager.getSa24File(context)
+                val useExternal = useSa24 && sa24File.exists() && sa24File.length() > 50_000_000L
+
+                val newSession = if (useExternal) {
+                    ortEnv.createSession(sa24File.absolutePath, opts)
+                } else {
+                    val modelBytes = context.applicationContext.assets.open(MODEL_ASSET).use { it.readBytes() }
+                    ortEnv.createSession(modelBytes, opts)
+                }
+
+                val oldSession = session
+                session = newSession
+                inputName = newSession.inputNames.firstOrNull() ?: "img"
+                loadedSa24 = useExternal
+                activeModelLabel = if (useExternal) "FastViT-SA24 (الدقة القصوى)" else "FastViT-T8 (سريع)"
+                initFailed = false
+                runCatching { oldSession?.close() }
             } catch (_: Exception) {
-                initFailed = true
+                if (useSa24) {
+                    // Gracefully fall back to built-in T8 if SA24 failed to load
+                    reloadModel(context, useSa24 = false)
+                } else {
+                    initFailed = true
+                }
             }
         }
     }
@@ -85,15 +124,14 @@ object DocAlignerOnnx {
                     Bitmap.createScaledBitmap(bitmap, INPUT_SIZE, INPUT_SIZE, true)
                 }
                 val planeSize = INPUT_SIZE * INPUT_SIZE
-                val pixels = IntArray(planeSize)
-                scaled.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
+                scaled.getPixels(reusablePixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE)
                 if (scaled !== bitmap) scaled.recycle()
 
                 val bOff = 0
                 val gOff = planeSize
                 val rOff = planeSize * 2
                 for (i in 0 until planeSize) {
-                    val p = pixels[i]
+                    val p = reusablePixels[i]
                     reusableInput[bOff + i] = (p and 0xFF) / 255f
                     reusableInput[gOff + i] = ((p shr 8) and 0xFF) / 255f
                     reusableInput[rOff + i] = ((p shr 16) and 0xFF) / 255f
@@ -107,9 +145,8 @@ object DocAlignerOnnx {
     }
 
     /**
-     * Runs **DocAligner FastViT-T8** directly on a live CameraX [ImageProxy] (`YUV_420_888`).
-     * Returns a normalized [CropQuad] in **rotation-corrected** display orientation `[0..1]`,
-     * or `null` if no confident document is detected.
+     * Runs **DocAligner** directly on a live CameraX [ImageProxy] (`YUV_420_888`)
+     * with reusable buffers for minimal GC pressure and max frame rate.
      */
     fun detectFromImageProxy(context: Context, image: ImageProxy): CropQuad? {
         if (session == null && !initFailed) warmUp(context)
@@ -132,21 +169,22 @@ object DocAlignerOnnx {
                 val rotW = if (rotation == 90 || rotation == 270) srcH else srcW
                 val rotH = if (rotation == 90 || rotation == 270) srcW else srcH
 
-                val yBytes = ByteArray(yPlane.buffer.remaining()).also {
-                    val p = yPlane.buffer.position()
-                    yPlane.buffer.get(it)
-                    yPlane.buffer.position(p)
+                val yLen = copyPlane(yPlane.buffer, reusableY).let { (arr, len) ->
+                    reusableY = arr
+                    len
                 }
-                val uBytes = ByteArray(uPlane.buffer.remaining()).also {
-                    val p = uPlane.buffer.position()
-                    uPlane.buffer.get(it)
-                    uPlane.buffer.position(p)
+                val uLen = copyPlane(uPlane.buffer, reusableU).let { (arr, len) ->
+                    reusableU = arr
+                    len
                 }
-                val vBytes = ByteArray(vPlane.buffer.remaining()).also {
-                    val p = vPlane.buffer.position()
-                    vPlane.buffer.get(it)
-                    vPlane.buffer.position(p)
+                val vLen = copyPlane(vPlane.buffer, reusableV).let { (arr, len) ->
+                    reusableV = arr
+                    len
                 }
+
+                val yBuf = reusableY
+                val uBuf = reusableU
+                val vBuf = reusableV
 
                 val yRow = yPlane.rowStride
                 val yPix = yPlane.pixelStride
@@ -159,39 +197,58 @@ object DocAlignerOnnx {
                 val bOff = 0
                 val gOff = planeSize
                 val rOff = planeSize * 2
+                val invSize = 1f / INPUT_SIZE
+                val inv255 = 1f / 255f
 
                 for (dy in 0 until INPUT_SIZE) {
-                    val ry = (dy.toFloat() / INPUT_SIZE) * rotH
+                    val ry = dy * invSize * rotH
                     val rowBase = dy * INPUT_SIZE
                     for (dx in 0 until INPUT_SIZE) {
-                        val rx = (dx.toFloat() / INPUT_SIZE) * rotW
-                        val (sx, sy) = when (rotation) {
-                            90 -> ry to (srcH - 1f - rx)
-                            180 -> (srcW - 1f - rx) to (srcH - 1f - ry)
-                            270 -> (srcW - 1f - ry) to rx
-                            else -> rx to ry
+                        val rx = dx * invSize * rotW
+                        val sx: Float
+                        val sy: Float
+                        when (rotation) {
+                            90 -> {
+                                sx = ry
+                                sy = srcH - 1f - rx
+                            }
+                            180 -> {
+                                sx = srcW - 1f - rx
+                                sy = srcH - 1f - ry
+                            }
+                            270 -> {
+                                sx = srcW - 1f - ry
+                                sy = rx
+                            }
+                            else -> {
+                                sx = rx
+                                sy = ry
+                            }
                         }
                         val ix = sx.roundToInt().coerceIn(0, srcW - 1)
                         val iy = sy.roundToInt().coerceIn(0, srcH - 1)
-                        val cx = ix / 2
-                        val cy = iy / 2
+                        val cx = ix shr 1
+                        val cy = iy shr 1
 
                         val yi = iy * yRow + ix * yPix
                         val ui = cy * uRow + cx * uPix
                         val vi = cy * vRow + cx * vPix
 
-                        val yVal = if (yi in yBytes.indices) (yBytes[yi].toInt() and 0xFF) else 0
-                        val uVal = (if (ui in uBytes.indices) (uBytes[ui].toInt() and 0xFF) else 128) - 128
-                        val vVal = (if (vi in vBytes.indices) (vBytes[vi].toInt() and 0xFF) else 128) - 128
+                        val yVal = if (yi in 0 until yLen) (yBuf[yi].toInt() and 0xFF) else 0
+                        val uVal = (if (ui in 0 until uLen) (uBuf[ui].toInt() and 0xFF) else 128) - 128
+                        val vVal = (if (vi in 0 until vLen) (vBuf[vi].toInt() and 0xFF) else 128) - 128
 
-                        val r = (yVal + 1.402f * vVal).coerceIn(0f, 255f)
-                        val g = (yVal - 0.344136f * uVal - 0.714136f * vVal).coerceIn(0f, 255f)
-                        val b = (yVal + 1.772f * uVal).coerceIn(0f, 255f)
+                        var r = yVal + 1.402f * vVal
+                        var g = yVal - 0.344136f * uVal - 0.714136f * vVal
+                        var b = yVal + 1.772f * uVal
+                        if (r < 0f) r = 0f else if (r > 255f) r = 255f
+                        if (g < 0f) g = 0f else if (g > 255f) g = 255f
+                        if (b < 0f) b = 0f else if (b > 255f) b = 255f
 
                         val idx = rowBase + dx
-                        reusableInput[bOff + idx] = b / 255f
-                        reusableInput[gOff + idx] = g / 255f
-                        reusableInput[rOff + idx] = r / 255f
+                        reusableInput[bOff + idx] = b * inv255
+                        reusableInput[gOff + idx] = g * inv255
+                        reusableInput[rOff + idx] = r * inv255
                     }
                 }
 
@@ -200,6 +257,15 @@ object DocAlignerOnnx {
                 null
             }
         }
+    }
+
+    private fun copyPlane(buffer: java.nio.ByteBuffer, current: ByteArray): Pair<ByteArray, Int> {
+        val len = buffer.remaining()
+        val target = if (current.size >= len) current else ByteArray(len)
+        val pos = buffer.position()
+        buffer.get(target, 0, len)
+        buffer.position(pos)
+        return target to len
     }
 
     private fun runInference(ortEnv: OrtEnvironment, ortSession: OrtSession): CropQuad? {
