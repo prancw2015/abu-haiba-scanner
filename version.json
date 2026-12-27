@@ -1,16 +1,16 @@
 {
-  "versionName": "1.0.3",
-  "versionCode": 4,
-  "releaseTitle": "ABU HAIBA SCANNER v1.0.3",
-  "releaseNotes": "- fix(camera): YUV chroma segmentation, morphological open, and 4-line quad fitting (v1.0.3)",
-  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.0.3",
+  "versionName": "1.0.4",
+  "versionCode": 5,
+  "releaseTitle": "ABU HAIBA SCANNER v1.0.4",
+  "releaseNotes": "- fix(camera): outward raycast from paper centroid + feat(backup): local offline ZIP backup/restore (v1.0.4)",
+  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.0.4",
   "assets": [
     {
-      "name": "abu-haiba-scanner-v1.0.3.apk",
-      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.3/abu-haiba-scanner-v1.0.3.apk",
-      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.3/abu-haiba-scanner-v1.0.3.apk",
-      "size": 21172580,
-      "sha256": "60cab3820509e7494b7d759877f054a5d9b7e041b6488165e0b0cd6a5e53ef65"
+      "name": "abu-haiba-scanner-v1.0.4.apk",
+      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.4/abu-haiba-scanner-v1.0.4.apk",
+      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.0.4/abu-haiba-scanner-v1.0.4.apk",
+      "size": 21172584,
+      "sha256": "f456e0e0e235547150bc189469292611c04a3024933da5e6c966b21cc94bee5e"
     }
   ]
 }
