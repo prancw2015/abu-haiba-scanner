@@ -244,8 +244,8 @@ fun PageEditorScreen(
         aiProgressText = "جاري تجهيز محرك OCR..."
         scope.launch {
             if (!ModelManager.isOcrDownloaded(context)) {
-                val dl = ModelManager.downloadOcrModels(context) { _, detail ->
-                    aiProgressText = "تحميل ملفات اللغة: $detail"
+                val dl = ModelManager.downloadOcrBestModels(context) { _, detail ->
+                    aiProgressText = "تحميل OCR عالي الدقة: $detail"
                 }
                 if (dl.isFailure) {
                     isRunningAi = false
@@ -253,8 +253,9 @@ fun PageEditorScreen(
                     return@launch
                 }
             }
-            aiProgressText = "جاري استخراج النص العربي والإنجليزي..."
-            val res = OcrEngine.recognizeBitmap(context, bmp)
+            aiProgressText = "جاري استخراج النص بدقة عالية..."
+            val lang = repository.state.value.settings.ocrLanguage.ifBlank { "ara" }
+            val res = OcrEngine.recognizeBitmap(context, bmp, languages = lang)
             isRunningAi = false
             res.onSuccess { text ->
                 ocrResultText = text

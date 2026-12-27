@@ -152,7 +152,8 @@ data class BackupSettings(
     val appLockEnabled: Boolean = false,
     val appLockPin: String = "",
     val defaultFilter: FilterType = FilterType.MAGIC_COLOR,
-    val useHighAccuracyModel: Boolean = false
+    val useHighAccuracyModel: Boolean = false,
+    val ocrLanguage: String = "ara"
 )
 
 data class SyncResult(

@@ -30,6 +30,13 @@ object ModelManager {
     const val OCR_ARA_EXPECTED_BYTES = 1_432_056L
     const val OCR_ENG_EXPECTED_BYTES = 4_113_088L
 
+    const val OCR_BEST_ARA_URL =
+        "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/ara.traineddata"
+    const val OCR_BEST_ENG_URL =
+        "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/eng.traineddata"
+    const val OCR_BEST_ARA_EXPECTED_BYTES = 12_603_724L
+    const val OCR_BEST_ENG_EXPECTED_BYTES = 15_400_601L
+
     const val SR_FILE_NAME = "realesr-general-x4v3.onnx"
     const val SR_DOWNLOAD_URL =
         "https://huggingface.co/OwlMaster/AllFilesRope/resolve/main/realesr-general-x4v3.onnx"
@@ -46,10 +53,18 @@ object ModelManager {
     fun getTessDataDir(context: Context): File =
         File(getTessRootDir(context), "tessdata").apply { mkdirs() }
 
+    fun getTessBestRootDir(context: Context): File =
+        File(context.applicationContext.filesDir, "tesseract_best").apply { mkdirs() }
+
+    fun getTessBestDataDir(context: Context): File =
+        File(getTessBestRootDir(context), "tessdata").apply { mkdirs() }
+
     fun getSa24File(context: Context): File = File(getModelsDir(context), SA24_FILE_NAME)
     fun getSrFile(context: Context): File = File(getModelsDir(context), SR_FILE_NAME)
     fun getOcrAraFile(context: Context): File = File(getTessDataDir(context), "ara.traineddata")
     fun getOcrEngFile(context: Context): File = File(getTessDataDir(context), "eng.traineddata")
+    fun getOcrBestAraFile(context: Context): File = File(getTessBestDataDir(context), "ara.traineddata")
+    fun getOcrBestEngFile(context: Context): File = File(getTessBestDataDir(context), "eng.traineddata")
 
     fun isSa24Downloaded(context: Context): Boolean =
         getSa24File(context).let { it.exists() && it.length() > 50_000_000L }
@@ -58,8 +73,14 @@ object ModelManager {
         getSrFile(context).let { it.exists() && it.length() > 2_000_000L }
 
     fun isOcrDownloaded(context: Context): Boolean =
-        getOcrAraFile(context).let { it.exists() && it.length() > 500_000L } &&
-            getOcrEngFile(context).let { it.exists() && it.length() > 1_000_000L }
+        isOcrBestDownloaded(context) || (
+            getOcrAraFile(context).let { it.exists() && it.length() > 500_000L } &&
+                getOcrEngFile(context).let { it.exists() && it.length() > 1_000_000L }
+            )
+
+    fun isOcrBestDownloaded(context: Context): Boolean =
+        getOcrBestAraFile(context).let { it.exists() && it.length() > 8_000_000L } &&
+            getOcrBestEngFile(context).let { it.exists() && it.length() > 10_000_000L }
 
     fun getSa24SizeBytes(context: Context): Long =
         getSa24File(context).takeIf { it.exists() }?.length() ?: 0L
@@ -86,7 +107,9 @@ object ModelManager {
     fun deleteOcr(context: Context): Boolean {
         val ara = getOcrAraFile(context).delete()
         val eng = getOcrEngFile(context).delete()
-        return ara || eng
+        val bestAra = getOcrBestAraFile(context).delete()
+        val bestEng = getOcrBestEngFile(context).delete()
+        return ara || eng || bestAra || bestEng
     }
 
     suspend fun downloadSa24(
@@ -134,6 +157,33 @@ object ModelManager {
             expectedSha256 = null,
             successLabel = "تم تثبيت OCR العربية والإنجليزية بنجاح",
             onProgress = { pct, detail -> onProgress(35f + pct * 0.65f, "الإنجليزية: $detail") }
+        )
+        if (engRes.isFailure) return@withContext Result.failure(engRes.exceptionOrNull()!!)
+
+        Result.success(Unit)
+    }
+
+    suspend fun downloadOcrBestModels(
+        context: Context,
+        onProgress: (percent: Float, detail: String) -> Unit
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val araRes = downloadFile(
+            url = OCR_BEST_ARA_URL,
+            dest = getOcrBestAraFile(context),
+            expectedBytes = OCR_BEST_ARA_EXPECTED_BYTES,
+            expectedSha256 = null,
+            successLabel = "تم تحميل العربية فائقة الدقة...",
+            onProgress = { pct, detail -> onProgress(pct * 0.45f, "العربية (Best): $detail") }
+        )
+        if (araRes.isFailure) return@withContext Result.failure(araRes.exceptionOrNull()!!)
+
+        val engRes = downloadFile(
+            url = OCR_BEST_ENG_URL,
+            dest = getOcrBestEngFile(context),
+            expectedBytes = OCR_BEST_ENG_EXPECTED_BYTES,
+            expectedSha256 = null,
+            successLabel = "تم تثبيت OCR فائق الدقة (tessdata_best) بنجاح!",
+            onProgress = { pct, detail -> onProgress(45f + pct * 0.55f, "الإنجليزية (Best): $detail") }
         )
         if (engRes.isFailure) return@withContext Result.failure(engRes.exceptionOrNull()!!)
 

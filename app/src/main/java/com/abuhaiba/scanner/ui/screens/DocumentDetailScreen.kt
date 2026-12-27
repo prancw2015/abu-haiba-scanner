@@ -645,20 +645,21 @@ fun DocumentDetailScreen(
                     isRunningOcr = true
                     scope.launch {
                         if (!com.abuhaiba.scanner.engine.ModelManager.isOcrDownloaded(context)) {
-                            snackbarHostState.showSnackbar("جاري تحميل ملفات OCR (5.5 MB) لأول مرة...")
-                            val dl = com.abuhaiba.scanner.engine.ModelManager.downloadOcrModels(context) { _, _ -> }
+                            snackbarHostState.showSnackbar("جاري تحميل OCR فائق الدقة (28 MB) لأول مرة...")
+                            val dl = com.abuhaiba.scanner.engine.ModelManager.downloadOcrBestModels(context) { _, _ -> }
                             if (dl.isFailure) {
                                 isRunningOcr = false
                                 snackbarHostState.showSnackbar(dl.exceptionOrNull()?.message ?: "تعذر تحميل OCR")
                                 return@launch
                             }
                         }
+                        val lang = snapshot.settings.ocrLanguage.ifBlank { "ara" }
                         val sb = StringBuilder()
                         doc.activePages.forEachIndexed { idx, p ->
                             val f = repository.getProcessedFile(doc.id, p).takeIf { it.exists() }
                                 ?: repository.getOriginalFile(doc.id, p)
                             if (f.exists()) {
-                                val res = com.abuhaiba.scanner.engine.OcrEngine.recognizeFile(context, f)
+                                val res = com.abuhaiba.scanner.engine.OcrEngine.recognizeFile(context, f, languages = lang)
                                 val txt = res.getOrDefault("")
                                 if (txt.isNotBlank()) {
                                     repository.updatePageOcrText(doc.id, p.id, txt)

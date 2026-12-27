@@ -93,6 +93,7 @@ fun SettingsCloudScreen(
     var sa24Detail by remember { mutableStateOf("") }
 
     var ocrDownloaded by remember { mutableStateOf(ModelManager.isOcrDownloaded(context)) }
+    var ocrBestDownloaded by remember { mutableStateOf(ModelManager.isOcrBestDownloaded(context)) }
     var ocrDownloading by remember { mutableStateOf(false) }
     var ocrProgress by remember { mutableFloatStateOf(0f) }
     var ocrDetail by remember { mutableStateOf("") }
@@ -476,49 +477,67 @@ fun SettingsCloudScreen(
                         )
                     }
 
-                    // OCR Arabic + English
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // OCR Arabic + English (High-Accuracy tessdata_best + language picker)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "استخراج النص OCR (العربية + الإنجليزية • 5.5 MB)",
+                            "استخراج النص OCR (لغة القراءة)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("ara" to "عربي فقط (الأدق)", "ara+eng" to "عربي + إنجليزي", "eng" to "إنجليزي").forEach { (code, label) ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = snapshot.settings.ocrLanguage == code,
+                                    onClick = { repository.updateSettings { it.copy(ocrLanguage = code) } },
+                                    label = { Text(label, fontSize = 10.sp) }
+                                )
+                            }
+                        }
                         if (ocrDownloading) {
                             LinearProgressIndicator(
                                 progress = { (ocrProgress / 100f).coerceIn(0f, 1f) },
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Text(ocrDetail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else if (ocrDownloaded) {
+                        } else if (ocrBestDownloaded) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("✓ جاهز للعمل أوفلاين", fontSize = 12.sp, color = Color(0xFF059669), fontWeight = FontWeight.Medium)
+                                Text("✓ نموذج الدقة القصوى (tessdata_best) مفعّل", fontSize = 12.sp, color = Color(0xFF059669), fontWeight = FontWeight.Medium)
                                 TextButton(onClick = {
                                     ModelManager.deleteOcr(context)
                                     ocrDownloaded = false
+                                    ocrBestDownloaded = false
                                     statusMessage = "تم حذف ملفات OCR"
                                 }) {
                                     Text("حذف", color = Color(0xFFDC2626), fontSize = 12.sp)
                                 }
                             }
                         } else {
-                            OutlinedButton(
+                            if (ocrDownloaded) {
+                                Text(
+                                    "مثبّت حالياً: النسخة السريعة (أقل دقة في العربي). يُنصح بالترقية لنموذج الدقة القصوى:",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFD97706)
+                                )
+                            }
+                            Button(
                                 onClick = {
                                     ocrDownloading = true
                                     ocrProgress = 0f
                                     ocrDetail = "جاري بدء التحميل..."
                                     scope.launch {
-                                        val res = ModelManager.downloadOcrModels(context) { pct, detail ->
+                                        val res = ModelManager.downloadOcrBestModels(context) { pct, detail ->
                                             ocrProgress = pct
                                             ocrDetail = detail
                                         }
                                         ocrDownloading = false
                                         res.onSuccess {
                                             ocrDownloaded = true
-                                            statusMessage = "تم تثبيت OCR العربية والإنجليزية بنجاح!"
+                                            ocrBestDownloaded = true
+                                            statusMessage = "تم تثبيت OCR فائق الدقة للعربي والإنجليزي بنجاح!"
                                         }.onFailure { err ->
                                             statusMessage = err.message ?: "تعذر تحميل ملفات OCR"
                                         }
@@ -528,7 +547,10 @@ fun SettingsCloudScreen(
                             ) {
                                 Icon(Icons.Default.Download, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
-                                Text("تحميل OCR عربي + إنجليزي (5.5 MB)", fontSize = 12.sp)
+                                Text(
+                                    if (ocrDownloaded) "ترقية إلى OCR فائق الدقة (28 MB)" else "تحميل OCR فائق الدقة (28 MB)",
+                                    fontSize = 12.sp
+                                )
                             }
                         }
                     }
