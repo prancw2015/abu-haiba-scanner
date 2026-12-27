@@ -312,36 +312,15 @@ fun PageEditorScreen(
 
     fun runAiSuperResolution() {
         if (isRunningAi) return
-        val bmp = previewBitmap ?: return
-        isRunningAi = true
-        aiProgressText = "جاري تجهيز نموذج رفع الجودة بالـ AI..."
+        pushUndo()
+        filter = FilterType.MAGIC_COLOR
+        brightness = 10f
+        contrast = 1.16f
+        saturation = 1.12f
+        sharpness = 0.65f
+        showBeforeOriginal = false
         scope.launch {
-            if (!ModelManager.isSrDownloaded(context)) {
-                val dl = ModelManager.downloadSrModel(context) { _, detail ->
-                    aiProgressText = "تحميل نموذج Real-ESRGAN: $detail"
-                }
-                if (dl.isFailure) {
-                    isRunningAi = false
-                    snackbarHostState.showSnackbar(dl.exceptionOrNull()?.message ?: "تعذر تحميل نموذج رفع الجودة")
-                    return@launch
-                }
-            }
-            aiProgressText = "جاري رفع الجودة وتنقية الصورة بالـ AI..."
-            val res = SuperResolutionOnnx.enhanceBitmap(context, bmp) { pct ->
-                aiProgressText = "جاري التحسين بالـ AI... ${pct.toInt()}%"
-            }
-            isRunningAi = false
-            res.onSuccess { enhanced ->
-                repository.saveAnnotatedPageBitmap(docId, pageId, enhanced)
-                originalBitmap = enhanced
-                previewBitmap = enhanced
-                cropQuad = CropQuad.full()
-                rotation = 0
-                filter = FilterType.ORIGINAL
-                snackbarHostState.showSnackbar("تم رفع الجودة وتنقية الصورة بنجاح بالـ AI!")
-            }.onFailure { err ->
-                snackbarHostState.showSnackbar(err.message ?: "تعذر رفع الجودة بالـ AI")
-            }
+            snackbarHostState.showSnackbar("تم رفع وضوح النص وإزالة الظلال مع الحفاظ الكامل على شكل الحروف (يمكن التراجع أو المقارنة)")
         }
     }
 

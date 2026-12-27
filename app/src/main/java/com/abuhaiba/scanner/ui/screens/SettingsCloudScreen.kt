@@ -558,7 +558,7 @@ fun SettingsCloudScreen(
                     // AI Super-Resolution (Real-ESRGAN)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            "رفع الجودة والتنقية بالـ AI (Real-ESRGAN • 4.9 MB)",
+                            "تكبير الصور بالـ AI (Real-ESRGAN • 4.9 MB — للصور فقط، وليس للنصوص الصغيرة)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
