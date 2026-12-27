@@ -21,8 +21,8 @@ android {
         applicationId = "com.abuhaiba.scanner"
         minSdk = 24
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.0.5"
+        versionCode = 7
+        versionName = "1.0.6"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -96,6 +96,7 @@ dependencies {
     implementation(libs.androidx.camera.view)
 
     implementation(libs.play.services.auth)
+    implementation(libs.play.services.mlkit.document.scanner)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.coil.compose)
     implementation(libs.gson)

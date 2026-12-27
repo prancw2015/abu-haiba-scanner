@@ -1,12 +1,15 @@
 package com.abuhaiba.scanner
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -22,7 +25,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -32,8 +38,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.abuhaiba.scanner.data.DocumentSource
+import com.abuhaiba.scanner.data.FilterType
 import com.abuhaiba.scanner.data.ScanMode
 import com.abuhaiba.scanner.engine.CamScannerImportEngine
+import com.abuhaiba.scanner.engine.ImageProcessor
 import com.abuhaiba.scanner.ui.screens.DocumentDetailScreen
 import com.abuhaiba.scanner.ui.screens.HomeScreen
 import com.abuhaiba.scanner.ui.screens.PageEditorScreen
@@ -41,6 +50,9 @@ import com.abuhaiba.scanner.ui.screens.ScannerCameraScreen
 import com.abuhaiba.scanner.ui.screens.SettingsCloudScreen
 import com.abuhaiba.scanner.ui.screens.ToolsScreen
 import com.abuhaiba.scanner.ui.theme.AbuHaibaScannerTheme
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -100,6 +112,73 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    var pendingAppendDocId by remember { mutableStateOf<String?>(null) }
+
+                    val mlKitScannerLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.StartIntentSenderForResult()
+                    ) { result ->
+                        if (result.resultCode == Activity.RESULT_OK) {
+                            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+                            val uris = scanResult?.pages?.map { it.imageUri }.orEmpty()
+                            val appendTarget = pendingAppendDocId
+                            pendingAppendDocId = null
+                            if (uris.isNotEmpty()) {
+                                scope.launch {
+                                    val bitmaps = uris.mapNotNull { uri ->
+                                        ImageProcessor.decodeUriWithExif(this@MainActivity, uri)
+                                    }
+                                    if (bitmaps.isNotEmpty()) {
+                                        val docId = if (appendTarget != null) {
+                                            app.repository.addPagesToDocument(
+                                                appendTarget,
+                                                bitmaps,
+                                                filter = FilterType.ORIGINAL
+                                            )?.id ?: appendTarget
+                                        } else {
+                                            app.repository.createDocumentWithBitmaps(
+                                                title = app.repository.generateDefaultTitle("مسح"),
+                                                bitmaps = bitmaps,
+                                                folderId = "all",
+                                                source = DocumentSource.CAMERA,
+                                                filter = FilterType.ORIGINAL
+                                            ).id
+                                        }
+                                        bitmaps.forEach { it.recycle() }
+                                        if (appendTarget == null) {
+                                            navController.navigate("doc/$docId")
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            pendingAppendDocId = null
+                        }
+                    }
+
+                    fun launchSmartAiScanner(appendDocId: String? = null, fallbackMode: ScanMode = ScanMode.BATCH) {
+                        pendingAppendDocId = appendDocId
+                        val options = GmsDocumentScannerOptions.Builder()
+                            .setGalleryImportAllowed(true)
+                            .setPageLimit(50)
+                            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                            .build()
+                        GmsDocumentScanning.getClient(options)
+                            .getStartScanIntent(this@MainActivity)
+                            .addOnSuccessListener { intentSender ->
+                                mlKitScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                            }
+                            .addOnFailureListener {
+                                pendingAppendDocId = null
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "جاري فتح الكاميرا البديلة...",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                navController.navigate("camera/${fallbackMode.name}/${appendDocId ?: "none"}")
+                            }
+                    }
+
                     LaunchedEffect(sharedPdfOrImageUri) {
                         if (sharedPdfOrImageUri != null) {
                             val imported = if (sharedMime == "application/pdf") {
@@ -149,7 +228,13 @@ class MainActivity : ComponentActivity() {
                                     snapshot = snapshot,
                                     repository = app.repository,
                                     onOpenDocument = { id -> navController.navigate("doc/$id") },
-                                    onStartScan = { mode -> navController.navigate("camera/${mode.name}/none") },
+                                    onStartScan = { mode ->
+                                        if (mode == ScanMode.SINGLE || mode == ScanMode.BATCH) {
+                                            launchSmartAiScanner(null, mode)
+                                        } else {
+                                            navController.navigate("camera/${mode.name}/none")
+                                        }
+                                    },
                                     onImportImages = { imagesImportLauncher.launch("image/*") },
                                     onImportPdf = { pdfImportLauncher.launch(arrayOf("application/pdf")) },
                                     onImportZip = { zipImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
@@ -160,7 +245,13 @@ class MainActivity : ComponentActivity() {
                                 ToolsScreen(
                                     snapshot = snapshot,
                                     repository = app.repository,
-                                    onStartScan = { mode -> navController.navigate("camera/${mode.name}/none") },
+                                    onStartScan = { mode ->
+                                        if (mode == ScanMode.SINGLE || mode == ScanMode.BATCH) {
+                                            launchSmartAiScanner(null, mode)
+                                        } else {
+                                            navController.navigate("camera/${mode.name}/none")
+                                        }
+                                    },
                                     onImportPdf = { pdfImportLauncher.launch(arrayOf("application/pdf")) },
                                     onImportZip = { zipImportLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
                                     onOpenDocument = { id -> navController.navigate("doc/$id") }
@@ -204,7 +295,7 @@ class MainActivity : ComponentActivity() {
                                     repository = app.repository,
                                     driveSync = app.driveSync,
                                     onEditPage = { pageId -> navController.navigate("edit/$docId/$pageId") },
-                                    onAddPagesViaCamera = { navController.navigate("camera/${ScanMode.BATCH.name}/$docId") },
+                                    onAddPagesViaCamera = { launchSmartAiScanner(docId, ScanMode.BATCH) },
                                     onOpenCloudSettings = { navController.navigate("cloud") },
                                     onBack = { navController.popBackStack() }
                                 )
