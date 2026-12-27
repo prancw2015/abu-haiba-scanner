@@ -22,8 +22,10 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -57,6 +59,7 @@ import com.abuhaiba.scanner.BuildConfig
 import com.abuhaiba.scanner.data.ScannerRepository
 import com.abuhaiba.scanner.data.ScannerStoreSnapshot
 import com.abuhaiba.scanner.engine.DriveSyncManager
+import com.abuhaiba.scanner.engine.LocalBackupManager
 import com.abuhaiba.scanner.ui.components.FormatUtils
 import com.abuhaiba.scanner.updater.AppUpdater
 import com.abuhaiba.scanner.updater.InstallLaunchResult
@@ -112,6 +115,38 @@ fun SettingsCloudScreen(
             }
         } catch (e: Exception) {
             statusMessage = "تعذر إكمال تسجيل الدخول: ${e.localizedMessage ?: "خطأ غير معروف"}"
+        }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            isBusy = true
+            scope.launch {
+                val res = LocalBackupManager.exportBackupToUri(context, uri)
+                isBusy = false
+                statusMessage = res.fold(
+                    onSuccess = { bytes -> "تم حفظ النسخة الاحتياطية المحلية بنجاح (${FormatUtils.formatBytes(bytes)})" },
+                    onFailure = { err -> err.message ?: "تعذر حفظ النسخة الاحتياطية المحلية" }
+                )
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            isBusy = true
+            scope.launch {
+                val res = LocalBackupManager.importBackupFromUri(context, uri, repository)
+                isBusy = false
+                statusMessage = res.fold(
+                    onSuccess = { count -> "تمت استعادة النسخة الاحتياطية المحلية ($count ملف)" },
+                    onFailure = { err -> err.message ?: "تعذر استعادة النسخة الاحتياطية المحلية" }
+                )
+            }
         }
     }
 
@@ -226,6 +261,54 @@ fun SettingsCloudScreen(
                     if (isBusy) {
                         Spacer(Modifier.height(8.dp))
                         CircularProgressIndicator()
+                    }
+                }
+            }
+        }
+
+        // Offline Local ZIP Backup & Restore Card (no account required!)
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.FolderZip, contentDescription = null, tint = Color(0xFF0D9488))
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("النسخ الاحتياطي المحلي (أوفلاين - ZIP)", fontWeight = FontWeight.Bold)
+                            Text(
+                                "احفظ كل مستنداتك وتوقيعاتك كملف ZIP بدون حساب أو إنترنت • المساحة الحالية: ${FormatUtils.formatBytes(repository.getTotalLocalBytes())}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            enabled = !isBusy,
+                            onClick = {
+                                exportBackupLauncher.launch(LocalBackupManager.suggestedBackupFileName())
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.FolderZip, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("تصدير نسخة", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            enabled = !isBusy,
+                            onClick = {
+                                importBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Restore, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("استعادة ZIP", fontSize = 12.sp)
+                        }
                     }
                 }
             }

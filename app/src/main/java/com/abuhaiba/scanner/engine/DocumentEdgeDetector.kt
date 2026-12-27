@@ -245,23 +245,64 @@ object DocumentEdgeDetector {
         val cx = sumX.toFloat() / cnt
         val cy = sumY.toFloat() / cnt
 
-        // Collect outer horizontal & vertical boundary scan points (ignoring edge-clipped border rows/cols)
+        // Raycast OUTWARD from inside the paper (centroid row/column) so background objects
+        // separated by dark gaps (like speakers, monitors, or walls behind a bag) are NEVER hit!
+        val cxi = cx.roundToInt().coerceIn(2, w - 3)
+        val cyi = cy.roundToInt().coerceIn(2, h - 3)
+
         val topPts = ArrayList<Pair<Float, Float>>(w)
         val botPts = ArrayList<Pair<Float, Float>>(w)
         val leftPts = ArrayList<Pair<Float, Float>>(h)
         val rightPts = ArrayList<Pair<Float, Float>>(h)
 
-        for (px in 2 until w - 2) {
-            val topY = (1 until h - 1).firstOrNull { mask[it * w + px] }
-            val botY = (h - 2 downTo 1).firstOrNull { mask[it * w + px] }
-            if (topY != null && topY < cy - h * 0.08f) topPts.add(px.toFloat() to topY.toFloat())
-            if (botY != null && botY > cy + h * 0.08f) botPts.add(px.toFloat() to botY.toFloat())
+        fun raycastOutward(startX: Int, startY: Int, dx: Int, dy: Int): Pair<Int, Int>? {
+            var x = startX
+            var y = startY
+            // If start pixel itself is slightly outside (e.g. dark ink/fold), step up to 4px to enter mask
+            var entered = false
+            var lastInsideX = x
+            var lastInsideY = y
+            var outRun = 0
+            while (x in 1 until w - 1 && y in 1 until h - 1) {
+                if (mask[y * w + x]) {
+                    entered = true
+                    lastInsideX = x
+                    lastInsideY = y
+                    outRun = 0
+                } else if (entered) {
+                    outRun++
+                    // Stop cleanly once we leave the paper for 2 consecutive pixels
+                    if (outRun >= 2) {
+                        return lastInsideX to lastInsideY
+                    }
+                } else if (kotlin.math.abs(x - startX) + kotlin.math.abs(y - startY) > 6) {
+                    return null
+                }
+                x += dx
+                y += dy
+            }
+            return if (entered) lastInsideX to lastInsideY else null
         }
-        for (py in 2 until h - 2) {
-            val leftX = (1 until w - 1).firstOrNull { mask[py * w + it] }
-            val rightX = (w - 2 downTo 1).firstOrNull { mask[py * w + it] }
-            if (leftX != null && leftX < cx - w * 0.08f) leftPts.add(leftX.toFloat() to py.toFloat())
-            if (rightX != null && rightX > cx + w * 0.08f) rightPts.add(rightX.toFloat() to py.toFloat())
+
+        // Scan vertical rays across the inner 80% of the paper width
+        for (px in 3 until w - 3) {
+            if (!mask[cyi * w + px]) continue
+            raycastOutward(px, cyi, 0, -1)?.let { (_, ty) ->
+                if (ty < cyi - h * 0.08f) topPts.add(px.toFloat() to ty.toFloat())
+            }
+            raycastOutward(px, cyi, 0, 1)?.let { (_, by) ->
+                if (by > cyi + h * 0.08f) botPts.add(px.toFloat() to by.toFloat())
+            }
+        }
+        // Scan horizontal rays across the inner 80% of the paper height
+        for (py in 3 until h - 3) {
+            if (!mask[py * w + cxi]) continue
+            raycastOutward(cxi, py, -1, 0)?.let { (lx, _) ->
+                if (lx < cxi - w * 0.08f) leftPts.add(lx.toFloat() to py.toFloat())
+            }
+            raycastOutward(cxi, py, 1, 0)?.let { (rx, _) ->
+                if (rx > cxi + w * 0.08f) rightPts.add(rx.toFloat() to py.toFloat())
+            }
         }
 
         if (topPts.size < w * 0.20f || botPts.size < w * 0.20f ||

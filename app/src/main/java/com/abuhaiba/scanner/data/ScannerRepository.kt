@@ -64,6 +64,10 @@ class ScannerRepository(private val context: Context) {
         }
     }
 
+    fun reloadFromDisk() {
+        _state.value = loadSnapshot()
+    }
+
     private fun persist(snapshot: ScannerStoreSnapshot) {
         try {
             val tmp = File(indexFile.parentFile, "${indexFile.name}.tmp")
