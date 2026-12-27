@@ -400,6 +400,121 @@ class ScannerRepository(private val context: Context) {
         }
     }
 
+    fun addTagToDocument(docId: String, tag: String) {
+        val clean = tag.trim()
+        if (clean.isEmpty()) return
+        mutate { snap ->
+            snap.copy(documents = snap.documents.map { d ->
+                if (d.id == docId && clean !in d.tags) {
+                    d.copy(tags = d.tags + clean, updatedAt = System.currentTimeMillis(), syncState = nextPendingState(snap.settings))
+                } else d
+            })
+        }
+    }
+
+    fun removeTagFromDocument(docId: String, tag: String) {
+        mutate { snap ->
+            snap.copy(documents = snap.documents.map { d ->
+                if (d.id == docId) {
+                    d.copy(tags = d.tags.filterNot { it == tag }, updatedAt = System.currentTimeMillis(), syncState = nextPendingState(snap.settings))
+                } else d
+            })
+        }
+    }
+
+    fun softDeletePages(docId: String, pageIds: Set<String>) {
+        if (pageIds.isEmpty()) return
+        val now = System.currentTimeMillis()
+        mutate { snap ->
+            snap.copy(documents = snap.documents.map { d ->
+                if (d.id != docId) d
+                else {
+                    val updated = d.pages.map { p ->
+                        if (p.id in pageIds) p.copy(
+                            isDeleted = true,
+                            deletedAt = now,
+                            updatedAt = now,
+                            syncState = nextPendingState(snap.settings)
+                        ) else p
+                    }
+                    d.copy(pages = reindexActivePages(updated), updatedAt = now, syncState = nextPendingState(snap.settings))
+                }
+            })
+        }
+    }
+
+    suspend fun extractPagesToNewDocument(docId: String, pageIds: Set<String>): ScanDocument? = withContext(Dispatchers.IO) {
+        val sourceDoc = getDocument(docId) ?: return@withContext null
+        val selectedPages = sourceDoc.activePages.filter { it.id in pageIds }
+        if (selectedPages.isEmpty()) return@withContext null
+
+        val newDocId = UUID.randomUUID().toString()
+        val newDir = getDocDir(newDocId)
+        val now = System.currentTimeMillis()
+        val newPages = selectedPages.mapIndexed { idx, p ->
+            val newPageId = UUID.randomUUID().toString()
+            val newOrigName = "${newPageId}_orig.jpg"
+            val newProcName = "${newPageId}_proc.jpg"
+            val srcOrig = getOriginalFile(docId, p)
+            val srcProc = getProcessedFile(docId, p)
+            if (srcOrig.exists()) srcOrig.copyTo(File(newDir, newOrigName), overwrite = true)
+            if (srcProc.exists()) srcProc.copyTo(File(newDir, newProcName), overwrite = true)
+            p.copy(
+                id = newPageId,
+                order = idx,
+                originalFileName = newOrigName,
+                processedFileName = newProcName,
+                updatedAt = now,
+                syncState = nextPendingState(_state.value.settings),
+                driveFileId = null
+            )
+        }
+        val newDoc = ScanDocument(
+            id = newDocId,
+            title = "${sourceDoc.title} (مستخرج)",
+            folderId = sourceDoc.folderId,
+            tags = sourceDoc.tags,
+            createdAt = now,
+            updatedAt = now,
+            source = sourceDoc.source,
+            syncState = nextPendingState(_state.value.settings),
+            pages = newPages,
+            watermarkText = sourceDoc.watermarkText
+        )
+        mutate { snap -> snap.copy(documents = listOf(newDoc) + snap.documents) }
+        newDoc
+    }
+
+    /**
+     * Composites a freehand brush/highlight drawing onto the page's processed and original image.
+     */
+    suspend fun saveAnnotatedPageBitmap(docId: String, pageId: String, annotated: Bitmap) = withContext(Dispatchers.IO) {
+        val doc = getDocument(docId) ?: return@withContext
+        val page = doc.pages.firstOrNull { it.id == pageId } ?: return@withContext
+        val origFile = getOriginalFile(docId, page)
+        val procFile = getProcessedFile(docId, page)
+        FileOutputStream(origFile).use { out -> annotated.compress(Bitmap.CompressFormat.JPEG, 92, out) }
+        FileOutputStream(procFile).use { out -> annotated.compress(Bitmap.CompressFormat.JPEG, 90, out) }
+        val now = System.currentTimeMillis()
+        mutate { snap ->
+            snap.copy(documents = snap.documents.map { d ->
+                if (d.id != docId) d
+                else d.copy(
+                    pages = d.pages.map { p ->
+                        if (p.id == pageId) p.copy(
+                            cropQuad = CropQuad.full(),
+                            rotationDegrees = 0,
+                            updatedAt = now,
+                            syncState = nextPendingState(snap.settings)
+                        ) else p
+                    },
+                    updatedAt = now,
+                    syncState = nextPendingState(snap.settings)
+                )
+            })
+        }
+    }
+
     fun addFolder(nameAr: String) {
         val clean = nameAr.trim()
         if (clean.isEmpty()) return

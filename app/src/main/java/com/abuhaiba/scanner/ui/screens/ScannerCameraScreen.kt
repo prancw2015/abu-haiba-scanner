@@ -33,6 +33,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,9 +42,11 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CropFree
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -86,6 +90,7 @@ import com.abuhaiba.scanner.data.DocumentSource
 import com.abuhaiba.scanner.data.NormalizedPoint
 import com.abuhaiba.scanner.data.ScanMode
 import com.abuhaiba.scanner.data.ScannerRepository
+import com.abuhaiba.scanner.engine.CamScannerImportEngine
 import com.abuhaiba.scanner.engine.DocumentEdgeDetector
 import com.abuhaiba.scanner.engine.ImageProcessor
 import kotlinx.coroutines.Dispatchers
@@ -158,6 +163,17 @@ fun ScannerCameraScreen(
                 uris.forEach { uri ->
                     ImageProcessor.decodeUriWithExif(context, uri)?.let { capturedBitmaps.add(it) }
                 }
+            }
+        }
+    }
+
+    val pdfImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            isSaving = true
+            scope.launch {
+                val doc = CamScannerImportEngine.importPdfAsEditableDocument(context, repository, uri)
+                isSaving = false
+                if (doc != null) onDone(doc.id)
             }
         }
     }
@@ -403,6 +419,23 @@ fun ScannerCameraScreen(
                     drawCircle(color = frameColor, radius = radius, center = pt, style = Stroke(width = 4.5f))
                 }
             }
+
+            // CamScanner-style centered Front / Back prompt in ID Card mode
+            if (mode == ScanMode.ID_CARD) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Text(
+                        text = if (capturedBitmaps.isEmpty()) "الأمام" else if (capturedBitmaps.size == 1) "الخلف" else "جاهز للحفظ",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp)
+                    )
+                }
+            }
         } else {
             Column(
                 modifier = Modifier.align(Alignment.Center).padding(24.dp),
@@ -498,43 +531,100 @@ fun ScannerCameraScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.65f))
-                .padding(vertical = 14.dp, horizontal = 16.dp),
+                .background(Color.Black.copy(alpha = 0.70f))
+                .padding(vertical = 12.dp, horizontal = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Mode Switcher
-            if (appendToDocId == null) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.padding(bottom = 14.dp)
+            // Single / Batch Toggle Pill (like CamScanner)
+            if (appendToDocId == null && (mode == ScanMode.SINGLE || mode == ScanMode.BATCH)) {
+                Surface(
+                    color = Color.White.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.padding(bottom = 10.dp)
                 ) {
-                    listOf(ScanMode.SINGLE, ScanMode.BATCH, ScanMode.ID_CARD, ScanMode.BOOK).forEach { m ->
-                        Text(
-                            text = m.labelAr,
-                            color = if (mode == m) Color(0xFF2DD4BF) else Color.White.copy(alpha = 0.7f),
-                            fontWeight = if (mode == m) FontWeight.Bold else FontWeight.Normal,
-                            fontSize = 13.sp,
+                    Row(modifier = Modifier.padding(3.dp)) {
+                        listOf(ScanMode.SINGLE to "فردي", ScanMode.BATCH to "دفعة").forEach { (m, label) ->
+                            val active = mode == m
+                            Surface(
+                                color = if (active) Color(0xFF0D9488) else Color.Transparent,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.clickable {
+                                    mode = m
+                                    isPageDetected = false
+                                }
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (active) Color.White else Color.White.copy(alpha = 0.75f),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Scrollable Mode Carousel
+            if (appendToDocId == null) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    modifier = Modifier.padding(bottom = 12.dp)
+                ) {
+                    items(listOf(ScanMode.SINGLE, ScanMode.BATCH, ScanMode.ID_CARD, ScanMode.BOOK, ScanMode.RECEIPT)) { m ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.clickable {
                                 mode = m
                                 frameQuad = defaultFrameQuadFor(m, previewSize)
                                 isPageDetected = false
                             }
-                        )
+                        ) {
+                            Text(
+                                text = m.labelAr,
+                                color = if (mode == m) Color(0xFF2DD4BF) else Color.White.copy(alpha = 0.7f),
+                                fontWeight = if (mode == m) FontWeight.Bold else FontWeight.Normal,
+                                fontSize = 13.sp
+                            )
+                            if (mode == m) {
+                                Spacer(Modifier.height(3.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .background(Color(0xFF2DD4BF), CircleShape)
+                                )
+                            }
+                        }
                     }
                 }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Gallery import
-                IconButton(
-                    onClick = { galleryLauncher.launch("image/*") },
-                    modifier = Modifier.size(52.dp).background(Color.White.copy(alpha = 0.16f), CircleShape)
-                ) {
-                    Icon(Icons.Default.PhotoLibrary, contentDescription = "المعرض", tint = Color.White)
+                // Quick imports: PDF & Gallery
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        IconButton(
+                            onClick = { pdfImportLauncher.launch(arrayOf("application/pdf")) },
+                            modifier = Modifier.size(46.dp).background(Color.White.copy(alpha = 0.16f), CircleShape)
+                        ) {
+                            Icon(Icons.Default.Description, contentDescription = "استيراد ملف", tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
+                        Text("ملف PDF", color = Color.White.copy(alpha = 0.8f), fontSize = 10.sp)
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        IconButton(
+                            onClick = { galleryLauncher.launch("image/*") },
+                            modifier = Modifier.size(46.dp).background(Color.White.copy(alpha = 0.16f), CircleShape)
+                        ) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = "استيراد صور", tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
+                        Text("صور", color = Color.White.copy(alpha = 0.8f), fontSize = 10.sp)
+                    }
                 }
 
                 // Shutter button — captures and crops strictly to what is inside the green frame
@@ -597,24 +687,44 @@ fun ScannerCameraScreen(
                     }
                 }
 
-                // Confirm batch button
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .background(
-                            if (capturedBitmaps.isNotEmpty()) Color(0xFF0D9488) else Color.White.copy(alpha = 0.16f),
-                            CircleShape
-                        )
-                        .clickable(enabled = capturedBitmaps.isNotEmpty() && !isSaving) { finishCapture() },
-                    contentAlignment = Alignment.Center
-                ) {
+                // Undo last shot + Confirm batch button
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (capturedBitmaps.isNotEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Check, contentDescription = "تم", tint = Color.White, modifier = Modifier.size(20.dp))
-                            Text("${capturedBitmaps.size}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(
+                                onClick = {
+                                    val removed = capturedBitmaps.removeAt(capturedBitmaps.lastIndex)
+                                    removed.recycle()
+                                },
+                                modifier = Modifier.size(46.dp).background(Color.White.copy(alpha = 0.16f), CircleShape)
+                            ) {
+                                Icon(Icons.Default.Undo, contentDescription = "تراجع", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            Text("تراجع", color = Color.White.copy(alpha = 0.8f), fontSize = 10.sp)
                         }
                     } else {
-                        Spacer(Modifier.width(1.dp))
+                        Spacer(Modifier.width(46.dp))
+                    }
+
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .background(
+                                    if (capturedBitmaps.isNotEmpty()) Color(0xFF0D9488) else Color.White.copy(alpha = 0.16f),
+                                    CircleShape
+                                )
+                                .clickable(enabled = capturedBitmaps.isNotEmpty() && !isSaving) { finishCapture() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (capturedBitmaps.isNotEmpty()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Check, contentDescription = "تم", tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Text("${capturedBitmaps.size}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        Text("حفظ", color = Color.White.copy(alpha = if (capturedBitmaps.isNotEmpty()) 0.9f else 0.4f), fontSize = 10.sp)
                     }
                 }
             }
