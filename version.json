@@ -1,16 +1,16 @@
 {
-  "versionName": "1.1.4",
-  "versionCode": 15,
-  "releaseTitle": "ABU HAIBA SCANNER v1.1.4",
-  "releaseNotes": "- fix(editor): import CompareArrows icon for Before/After toggle\n- v1.1.4: fix AI quality enhance distorting Arabic letters (non-destructive crisp document restore)",
-  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.1.4",
+  "versionName": "1.2.0",
+  "versionCode": 16,
+  "releaseTitle": "ABU HAIBA SCANNER v1.2.0",
+  "releaseNotes": "- chore(release): bump version to v1.2.0 (16)\n- feat: improve document edge detection accuracy with Sobel snapping and header/rim refinement\n- feat: integrate Firebase Analytics and Crashlytics",
+  "htmlUrl": "https://github.com/prancw2015/abu-haiba-scanner/releases/tag/v1.2.0",
   "assets": [
     {
       "name": "app-release.apk",
-      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.4/app-release.apk",
-      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.1.4/app-release.apk",
-      "size": 53047847,
-      "sha256": "78119da010351e0a99ef62a227a8b12da59470fb9c16925c3590c8dcc397d452"
+      "url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.2.0/app-release.apk",
+      "browser_download_url": "https://github.com/prancw2015/abu-haiba-scanner/releases/download/v1.2.0/app-release.apk",
+      "size": 54894568,
+      "sha256": "900ce6f653fcc380f9856731c0ef16524e7f9aee085ec07a3952d37e14cddf41"
     }
   ]
 }
