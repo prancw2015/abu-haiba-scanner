@@ -11,3 +11,4 @@ app/build
 signing/
 *.jks
 *.keystore
+google-services.json
