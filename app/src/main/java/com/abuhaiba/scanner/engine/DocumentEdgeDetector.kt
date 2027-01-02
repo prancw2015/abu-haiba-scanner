@@ -1,5 +1,6 @@
 package com.abuhaiba.scanner.engine
 
+import android.graphics.Bitmap
 import androidx.camera.core.ImageProxy
 import com.abuhaiba.scanner.data.CropQuad
 import com.abuhaiba.scanner.data.NormalizedPoint
@@ -17,12 +18,13 @@ import kotlin.math.sqrt
  * Uses **YUV color + luminance** (chroma stays neutral even in shadows on white/light paper),
  * **3x3 morphological opening** (severs thin bridges like cables or cloth specks),
  * **largest connected component** filtering, **trimmed straight-line fitting & intersection**
- * for all 4 sides, and **strict interior-angle convexity validation** (55°–125° per corner)
- * so it never produces distorted diagonal triangles or screen-border false positives.
+ * with 10% border slack, **header/rim + interior-evenness validation**, **high-res Sobel
+ * edge snapping** for still images, and **strict interior-angle convexity validation** (55°–125°).
  */
 object DocumentEdgeDetector {
 
-    private const val MAX_ANALYSIS_DIM = 144
+    private const val MAX_ANALYSIS_DIM = 256
+    private const val REFINE_MAX_DIM = 512
 
     fun detectFromImageProxy(image: ImageProxy): CropQuad? {
         return try {
@@ -139,16 +141,21 @@ object DocumentEdgeDetector {
             // Keep largest interior-ish connected component
             val comp = largestComponentMask(opened, w, h)
             if (comp != null) {
-                val quad = fitQuadFromComponentMask(comp, w, h)
-                if (quad != null && isValidDocumentQuad(quad)) {
-                    return quad
+                val rawQuad = fitQuadFromComponentMask(comp, w, h)
+                if (rawQuad != null) {
+                    val refined = refineHeaderAndRim(rawQuad, y, w, h)
+                    if (isValidDocumentQuad(refined) && computeInteriorUnevenness(refined, y, u, v, w, h) <= 0.62f) {
+                        return refined
+                    }
                 }
             }
         }
 
         // Stage 2: Strong Sobel edge-line fallback (when paper & background have very similar color)
         val edgeQuad = detectByStrongEdges(y, w, h)
-        if (edgeQuad != null && isValidDocumentQuad(edgeQuad)) {
+        if (edgeQuad != null && isValidDocumentQuad(edgeQuad) &&
+            computeInteriorUnevenness(edgeQuad, y, u, v, w, h) <= 0.56f
+        ) {
             return edgeQuad
         }
 
@@ -323,6 +330,16 @@ object DocumentEdgeDetector {
         val tr = intersectYXwithXY(topLine, rightLine) ?: return null
         val br = intersectYXwithXY(botLine, rightLine) ?: return null
         val bl = intersectYXwithXY(botLine, leftLine) ?: return null
+
+        val slackX = w * 0.10f
+        val slackY = h * 0.10f
+        for (pt in listOf(tl, tr, br, bl)) {
+            if (pt.first < -slackX || pt.first > w - 1 + slackX ||
+                pt.second < -slackY || pt.second > h - 1 + slackY
+            ) {
+                return null
+            }
+        }
 
         val fw = (w - 1).toFloat()
         val fh = (h - 1).toFloat()
@@ -554,6 +571,298 @@ object DocumentEdgeDetector {
         return if (cnt > 0) sum / cnt else 0f
     }
 
+    private data class SobelField(
+        val gx: FloatArray,
+        val gy: FloatArray,
+        val mag: FloatArray,
+        val w: Int,
+        val h: Int
+    )
+
+    private fun computeSobelField(gray: FloatArray, w: Int, h: Int): SobelField {
+        val n = w * h
+        val gx = FloatArray(n)
+        val gy = FloatArray(n)
+        val mag = FloatArray(n)
+        for (y in 1 until h - 1) {
+            val rPrev = (y - 1) * w
+            val rCurr = y * w
+            val rNext = (y + 1) * w
+            for (x in 1 until w - 1) {
+                val vx = -gray[rPrev + x - 1] + gray[rPrev + x + 1] -
+                    2f * gray[rCurr + x - 1] + 2f * gray[rCurr + x + 1] -
+                    gray[rNext + x - 1] + gray[rNext + x + 1]
+                val vy = -gray[rPrev + x - 1] - 2f * gray[rPrev + x] - gray[rPrev + x + 1] +
+                    gray[rNext + x - 1] + 2f * gray[rNext + x] + gray[rNext + x + 1]
+                val idx = rCurr + x
+                gx[idx] = vx
+                gy[idx] = vy
+                mag[idx] = hypot(vx.toDouble(), vy.toDouble()).toFloat()
+            }
+        }
+        return SobelField(gx, gy, mag, w, h)
+    }
+
+    /**
+     * Measures directional edge support along a segment `[a..b]` in normalized `[0..1]` coords.
+     * Only counts gradients whose direction is nearly perpendicular to the segment.
+     */
+    private fun sideEdgeSupport(
+        a: NormalizedPoint,
+        b: NormalizedPoint,
+        field: SobelField,
+        luma: FloatArray,
+        searchRadiusPx: Int = 2
+    ): Float {
+        val fw = (field.w - 1).toFloat()
+        val fh = (field.h - 1).toFloat()
+        val ax = a.x * fw
+        val ay = a.y * fh
+        val bx = b.x * fw
+        val by = b.y * fh
+        val len = hypot((bx - ax).toDouble(), (by - ay).toDouble()).toFloat()
+        if (len < 6f) return 0f
+
+        val ux = (bx - ax) / len
+        val uy = (by - ay) / len
+        // Normal perpendicular to segment
+        val nx = -uy
+        val ny = ux
+
+        val steps = max(10, (len / 3f).roundToInt())
+        var scoreSum = 0f
+        for (s in 0..steps) {
+            val t = s.toFloat() / steps
+            val px = ax + (bx - ax) * t
+            val py = ay + (by - ay) * t
+
+            if (px <= 2f || py <= 2f || px >= fw - 2f || py >= fh - 2f) {
+                scoreSum += 0.25f
+                continue
+            }
+
+            var bestLocal = 0f
+            for (d in -searchRadiusPx..searchRadiusPx) {
+                val ix = (px + nx * d).roundToInt().coerceIn(1, field.w - 2)
+                val iy = (py + ny * d).roundToInt().coerceIn(1, field.h - 2)
+                val idx = iy * field.w + ix
+                val m = field.mag[idx]
+                if (m < 45f) continue
+                val align = abs(field.gx[idx] * nx + field.gy[idx] * ny) / (m + 1e-4f)
+                if (align < 0.80f) continue
+
+                val x1 = (ix + nx * 4f).roundToInt().coerceIn(0, field.w - 1)
+                val y1 = (iy + ny * 4f).roundToInt().coerceIn(0, field.h - 1)
+                val x2 = (ix - nx * 4f).roundToInt().coerceIn(0, field.w - 1)
+                val y2 = (iy - ny * 4f).roundToInt().coerceIn(0, field.h - 1)
+                val step = abs(luma[y1 * field.w + x1] - luma[y2 * field.w + x2]) / 64f
+                val local = min(1f, (m / 180f) * 0.65f + step * 0.35f) * align
+                if (local > bestLocal) bestLocal = local
+            }
+            scoreSum += bestLocal
+        }
+        return scoreSum / (steps + 1)
+    }
+
+    /**
+     * Checks whether a colored header/footer band was clipped off (expands outward if both
+     * adjacent sides continue cleanly) or an adjacent desk rim was included (trims inward).
+     */
+    private fun refineHeaderAndRim(quad: CropQuad, luma: FloatArray, w: Int, h: Int): CropQuad {
+        val field = computeSobelField(luma, w, h)
+        var q = quad
+
+        // Check top edge for clipped colored header (expand upward if side edges continue)
+        val topBase = sideEdgeSupport(q.topLeft, q.topRight, field, luma)
+        var bestTop = q
+        var bestTopGain = 0f
+        for (shift in listOf(-0.04f, -0.07f, -0.10f, -0.14f, -0.18f)) {
+            val tl = NormalizedPoint(q.topLeft.x, (q.topLeft.y + shift).coerceIn(0.01f, 0.90f))
+            val tr = NormalizedPoint(q.topRight.x, (q.topRight.y + shift).coerceIn(0.01f, 0.90f))
+            if (q.bottomLeft.y - tl.y < 0.25f || q.bottomRight.y - tr.y < 0.25f) continue
+            val endEdge = sideEdgeSupport(tl, tr, field, luma)
+            val leftCont = sideEdgeSupport(tl, q.topLeft, field, luma)
+            val rightCont = sideEdgeSupport(tr, q.topRight, field, luma)
+            if (endEdge >= 0.42f && leftCont >= 0.35f && rightCont >= 0.35f) {
+                val gain = (endEdge + leftCont + rightCont) - topBase
+                if (gain > bestTopGain) {
+                    bestTopGain = gain
+                    bestTop = q.copy(topLeft = tl, topRight = tr)
+                }
+            }
+        }
+        q = bestTop
+
+        // Check top & bottom for outer desk rim (trim inward if outer strip lacks side-edge support)
+        for (shift in listOf(0.03f, 0.05f, 0.07f)) {
+            val tl = NormalizedPoint(q.topLeft.x, (q.topLeft.y + shift).coerceIn(0.02f, 0.85f))
+            val tr = NormalizedPoint(q.topRight.x, (q.topRight.y + shift).coerceIn(0.02f, 0.85f))
+            if (q.bottomLeft.y - tl.y < 0.25f || q.bottomRight.y - tr.y < 0.25f) continue
+            val innerEdge = sideEdgeSupport(tl, tr, field, luma)
+            val outerLeft = sideEdgeSupport(q.topLeft, tl, field, luma)
+            val outerRight = sideEdgeSupport(q.topRight, tr, field, luma)
+            if (innerEdge >= 0.50f && outerLeft < 0.22f && outerRight < 0.22f) {
+                q = q.copy(topLeft = tl, topRight = tr)
+                break
+            }
+        }
+        return q
+    }
+
+    /**
+     * Measures color/tint unevenness just inside the 4 edges of [quad].
+     * High unevenness indicates a patterned desk/cloth background rather than paper.
+     */
+    private fun computeInteriorUnevenness(
+        quad: CropQuad,
+        y: FloatArray,
+        u: FloatArray,
+        v: FloatArray,
+        w: Int,
+        h: Int
+    ): Float {
+        val pts = listOf(quad.topLeft, quad.topRight, quad.bottomRight, quad.bottomLeft)
+        val samplesY = ArrayList<Float>(64)
+        val samplesU = ArrayList<Float>(64)
+        val samplesV = ArrayList<Float>(64)
+        val fw = (w - 1).toFloat()
+        val fh = (h - 1).toFloat()
+
+        for (i in 0 until 4) {
+            val a = pts[i]
+            val b = pts[(i + 1) % 4]
+            val ax = a.x * fw
+            val ay = a.y * fh
+            val bx = b.x * fw
+            val by = b.y * fh
+            val len = hypot((bx - ax).toDouble(), (by - ay).toDouble()).toFloat()
+            if (len < 4f) continue
+            // Clockwise quad -> inward normal
+            val inX = -(by - ay) / len
+            val inY = (bx - ax) / len
+            for (s in 1..12) {
+                val t = s / 13f
+                val px = (ax + (bx - ax) * t + inX * 6f).roundToInt().coerceIn(0, w - 1)
+                val py = (ay + (by - ay) * t + inY * 6f).roundToInt().coerceIn(0, h - 1)
+                val idx = py * w + px
+                samplesY.add(y[idx])
+                samplesU.add(u[idx])
+                samplesV.add(v[idx])
+            }
+        }
+        if (samplesY.isEmpty()) return 0f
+
+        val medY = samplesY.sorted()[samplesY.size / 2]
+        val medU = samplesU.sorted()[samplesU.size / 2]
+        val medV = samplesV.sorted()[samplesV.size / 2]
+
+        var sum = 0f
+        for (i in samplesY.indices) {
+            // Weight chroma more than luma so natural page shadows don't inflate unevenness
+            val d = hypot(
+                (0.55f * (samplesY[i] - medY)).toDouble(),
+                hypot((samplesU[i] - medU).toDouble(), (samplesV[i] - medV).toDouble())
+            ).toFloat()
+            sum += min(1f, d / 32f)
+        }
+        return sum / samplesY.size
+    }
+
+    /**
+     * High-resolution Sobel edge-snapping refinement for still images (e.g. after DocAligner).
+     * Searches a narrow ±3.5% band around each predicted side at up to `512px` resolution to lock
+     * corners onto the true paper edge, falling back to [quad] if refinement degrades geometry.
+     */
+    fun refineQuadEdges(bitmap: Bitmap, quad: CropQuad): CropQuad {
+        return try {
+            val bw = bitmap.width
+            val bh = bitmap.height
+            if (bw < 64 || bh < 64) return quad
+
+            val scale = min(1f, REFINE_MAX_DIM.toFloat() / max(bw, bh).toFloat())
+            val w = max(64, (bw * scale).roundToInt())
+            val h = max(64, (bh * scale).roundToInt())
+            val scaled = if (w == bw && h == bh) bitmap else Bitmap.createScaledBitmap(bitmap, w, h, true)
+
+            val n = w * h
+            val pixels = IntArray(n)
+            scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+            if (scaled !== bitmap) scaled.recycle()
+
+            val luma = FloatArray(n)
+            for (i in 0 until n) {
+                val p = pixels[i]
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                luma[i] = 0.299f * r + 0.587f * g + 0.114f * b
+            }
+            val field = computeSobelField(luma, w, h)
+
+            fun snapSide(a: NormalizedPoint, b: NormalizedPoint): Pair<NormalizedPoint, NormalizedPoint> {
+                val dx = b.x - a.x
+                val dy = b.y - a.y
+                val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                if (len < 0.10f) return a to b
+                val nx = -dy / len
+                val ny = dx / len
+
+                var bestScore = sideEdgeSupport(a, b, field, luma, searchRadiusPx = 1)
+                var bestPair = a to b
+
+                var off = -0.032f
+                while (off <= 0.0321f) {
+                    val ca = NormalizedPoint((a.x + nx * off).coerceIn(0f, 1f), (a.y + ny * off).coerceIn(0f, 1f))
+                    val cb = NormalizedPoint((b.x + nx * off).coerceIn(0f, 1f), (b.y + ny * off).coerceIn(0f, 1f))
+                    val rawSupport = sideEdgeSupport(ca, cb, field, luma, searchRadiusPx = 1)
+                    // Small drift penalty so we stay locked near the AI prediction
+                    val score = rawSupport - abs(off) * 1.4f
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestPair = ca to cb
+                    }
+                    off += 0.004f
+                }
+                return bestPair
+            }
+
+            val (tA, tB) = snapSide(quad.topLeft, quad.topRight)
+            val (rA, rB) = snapSide(quad.topRight, quad.bottomRight)
+            val (bA, bB) = snapSide(quad.bottomRight, quad.bottomLeft)
+            val (lA, lB) = snapSide(quad.bottomLeft, quad.topLeft)
+
+            fun intersectNorm(
+                p1: NormalizedPoint,
+                p2: NormalizedPoint,
+                q1: NormalizedPoint,
+                q2: NormalizedPoint
+            ): NormalizedPoint? {
+                val rx = p2.x - p1.x
+                val ry = p2.y - p1.y
+                val sx = q2.x - q1.x
+                val sy = q2.y - q1.y
+                val d = rx * sy - ry * sx
+                if (abs(d) < 1e-4f) return null
+                val t = ((q1.x - p1.x) * sy - (q1.y - p1.y) * sx) / d
+                return NormalizedPoint((p1.x + t * rx).coerceIn(0f, 1f), (p1.y + t * ry).coerceIn(0f, 1f))
+            }
+
+            val tl = intersectNorm(tA, tB, lA, lB) ?: return quad
+            val tr = intersectNorm(tA, tB, rA, rB) ?: return quad
+            val br = intersectNorm(bA, bB, rA, rB) ?: return quad
+            val bl = intersectNorm(bA, bB, lA, lB) ?: return quad
+
+            val refined = CropQuad(tl, tr, br, bl)
+            val maxShift = max(
+                max(dist(quad.topLeft, tl), dist(quad.topRight, tr)),
+                max(dist(quad.bottomRight, br), dist(quad.bottomLeft, bl))
+            )
+            if (maxShift <= 0.055f && isValidDocumentQuad(refined)) refined else quad
+        } catch (_: Exception) {
+            quad
+        }
+    }
+
     /**
      * Strict validation: rejects degenerate slivers, crazy diagonal triangles,
      * and quads that collapse onto the full screen border.
@@ -563,11 +872,11 @@ object DocumentEdgeDetector {
         if (pts.any { it.x !in 0f..1f || it.y !in 0f..1f }) return false
 
         val area = polygonArea(pts)
-        if (area < 0.14f || area > 0.88f) return false
+        if (area < 0.12f || area > 0.94f) return false
 
-        // Reject if 3 or more corners are hugging the screen edge
-        val borderHits = pts.count { it.x <= 0.02f || it.x >= 0.98f || it.y <= 0.02f || it.y >= 0.98f }
-        if (borderHits >= 3) return false
+        // Reject if all 4 corners collapse onto the screen border, or 3+ corners with near-full area
+        val borderHits = pts.count { it.x <= 0.015f || it.x >= 0.985f || it.y <= 0.015f || it.y >= 0.985f }
+        if (borderHits >= 4 || (borderHits >= 3 && area > 0.88f)) return false
 
         val topW = dist(quad.topLeft, quad.topRight)
         val botW = dist(quad.bottomLeft, quad.bottomRight)

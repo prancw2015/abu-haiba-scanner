@@ -307,7 +307,7 @@ fun ScannerCameraScreen(
                             ) {
                                 lastDetectionAt = now
                                 val detectedInImg = DocAlignerOnnx.detectFromImageProxy(context, image)
-                                    ?: if (!DocAlignerOnnx.isAvailable()) DocumentEdgeDetector.detectFromImageProxy(image) else null
+                                    ?: DocumentEdgeDetector.detectFromImageProxy(image)
                                 val rot = ((image.imageInfo.rotationDegrees % 360) + 360) % 360
                                 val imgW = (if (rot == 90 || rot == 270) image.height else image.width).toFloat()
                                 val imgH = (if (rot == 90 || rot == 270) image.width else image.height).toFloat()

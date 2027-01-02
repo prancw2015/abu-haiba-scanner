@@ -137,7 +137,9 @@ object DocAlignerOnnx {
                     reusableInput[rOff + i] = ((p shr 16) and 0xFF) / 255f
                 }
 
-                runInference(ortEnv, ortSession)
+                runInference(ortEnv, ortSession)?.let { quad ->
+                    DocumentEdgeDetector.refineQuadEdges(bitmap, quad)
+                }
             } catch (_: Exception) {
                 null
             }
